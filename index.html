@@ -1270,8 +1270,7 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
 
     <button type="button" onclick="wspMenu()" class="whatsapp-float linklike" aria-label="Chatear por WhatsApp para publicar tu local" title="Añade tu local a Sabormap" style="border:none;">
         <i class="fab fa-whatsapp"></i>
-        <span class="wa-tooltip" role="tooltip">¡Hola Sabormap!</span>
-    </button>
+        <span class="wa-tooltip" role="tooltip">¡Hola Sabormap! 
 
     <!-- ═══════════════════════════════════════════════════
          NUEVO MODAL — Drawer lateral + overlay
@@ -1341,7 +1340,16 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
          · applyPendingFavorite consume sabormap_fav_pending tras login
            (antes se seteaba pero nunca se leía).
          · catch loguea code/message y recarga favoritos si quedó inconsistente. -->
-    <script src="app.js?v=20261124"></script>
+    <!-- ★ v2.0.31a: cache-buster bumpeado por el FIX de notificaciones globales
+         (app.js): injectNotificationStyles era un IIFE con nombre y el init de
+         notificaciones lanzaba ReferenceError tragado por el catch → el flujo
+         entero (cache sabormap_notifications_cache, fetch con reintentos,
+         realtime + polling, badge real, hook de la sección "Notificaciones
+         globales") nunca arrancaba: la campana siempre decía "Próximamente".
+         Fixes añadidos: listener storage para invalidación del dashboard,
+         toast 'No se pudieron cargar las notificaciones', arranque espera a sb.
+         Requiere el SQL de notificaciones (v2.0.31) ya ejecutado en Supabase. -->
+    <script src="app.js?v=20261128"></script>
     <!-- [v2.1.0] auth-menu.js — Auth unificado (popover Entrar/Crear cuenta).
          Carga DESPUÉS de app.js para poder sobrescribir window.updateAuthButton
          con updateAuthUI (pinta botón + popover de forma consistente).
