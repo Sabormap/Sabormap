@@ -1148,6 +1148,10 @@
                                 <a role="button" tabindex="0" class="sidebar-link admin-link admin-section" data-panel="admin-collections" onclick="switchPanel('admin-collections',this)" style="display:none">
                     <i aria-hidden="true" class="fas fa-layer-group"></i> Colecciones
                 </a>
+                <!-- [v2.0.31] Notificaciones globales (campana de Novedades de la home) -->
+                <a role="button" tabindex="0" class="sidebar-link admin-link admin-section" data-panel="admin-notifications" onclick="switchPanel('admin-notifications',this)" style="display:none">
+                    <i aria-hidden="true" class="fas fa-bell"></i> Notificaciones
+                </a>
 <div class="sidebar-section-label">Cuenta</div>
                 <a role="button" tabindex="0" class="sidebar-link" data-panel="settings" onclick="switchPanel('settings',this)">
                     <i aria-hidden="true" class="fas fa-cog"></i> Configuración
@@ -1676,6 +1680,41 @@
                     </div>
                 </div>
             </div>
+            <!-- ===== ADMIN: NOTIFICACIONES [v2.0.31] ===== -->
+            <div class="panel" id="panel-admin-notifications">
+                <div class="content-area" style="padding:32px">
+                    <div class="admin-section-header">
+                        <div>
+                            <h2><i aria-hidden="true" class="fas fa-bell" style="color:var(--amber);margin-right:8px"></i>Notificaciones</h2>
+                            <p>Avisos globales que ven los visitantes en la campana de Novedades de la pagina principal</p>
+                        </div>
+                        <button class="btn-primary" onclick="openNotificationForm()"><i aria-hidden="true" class="fas fa-plus"></i> Nueva notificaci&oacute;n</button>
+                    </div>
+                    <div class="admin-quick-stats" id="adminNotifStats"></div>
+                    <div class="admin-table-wrap">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>T&iacute;tulo</th>
+                                    <th>Tipo</th>
+                                    <th>Prioridad</th>
+                                    <th>Estado</th>
+                                    <th>Fecha</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="adminNotifBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="empty-state" id="adminNotifEmpty" style="display:none">
+                        <i aria-hidden="true" class="fas fa-bell-slash"></i>
+                        <h3>No hay notificaciones</h3>
+                        <p>Crea la primera notificaci&oacute;n para que aparezca en la campana de Novedades de la home.</p>
+                        <button class="btn-primary" onclick="openNotificationForm()"><i aria-hidden="true" class="fas fa-plus"></i> Nueva notificaci&oacute;n</button>
+                    </div>
+                </div>
+            </div>
+
             <!-- ===== CONFIGURACION ===== -->
             <div class="panel" id="panel-settings">
                 <div class="content-area" style="padding:32px;max-width:640px">
@@ -1893,6 +1932,89 @@
             </div>
         </div>
     </div>
+    <!-- ====== MODAL: Notificación (crear/editar) [v2.0.31] ====== -->
+    <div class="modal-overlay" id="notificationModal">
+        <div class="modal-box" style="max-width:560px">
+            <h3 style="font-size:1.15rem;font-weight:700;margin-bottom:20px" id="notifModalTitle">Nueva notificaci&oacute;n</h3>
+            <input type="hidden" id="notifEditId">
+            <div style="display:flex;flex-direction:column;gap:14px">
+                <div>
+                    <label class="form-label">T&iacute;tulo <span class="required">*</span></label>
+                    <input type="text" class="form-input" id="nf-title" maxlength="120" placeholder="Ej: &iexcl;Nuevo restaurante en Vedado!">
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:3px"><span id="nf-title-count">0</span>/120 caracteres</p>
+                </div>
+                <div>
+                    <label class="form-label">Mensaje <span class="required">*</span></label>
+                    <textarea class="form-input" id="nf-body" maxlength="500" rows="3" placeholder="Ej: Se acaba de sumar al mapa. M&iacute;ralo en la secci&oacute;n de restaurantes." style="resize:vertical;min-height:80px"></textarea>
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:3px"><span id="nf-body-count">0</span>/500 caracteres</p>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div>
+                        <label class="form-label">Tipo</label>
+                        <select class="form-select" id="nf-type">
+                            <option value="nuevo_local">Nuevo local en el mapa</option>
+                            <option value="mantenimiento">Mantenimiento del sistema</option>
+                            <option value="evento">Evento en general</option>
+                            <option value="info" selected>Informaci&oacute;n general</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Prioridad</label>
+                        <select class="form-select" id="nf-priority">
+                            <option value="normal" selected>Normal</option>
+                            <option value="alta">Alta</option>
+                            <option value="urgente">Urgente</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label">Icono (Font Awesome, opcional)</label>
+                    <div style="display:flex;gap:8px;align-items:center">
+                        <input type="text" class="form-input" id="nf-icon" placeholder="fa-store" style="flex:1">
+                        <span id="nf-icon-preview" aria-hidden="true" style="width:40px;height:40px;border-radius:10px;background:var(--card);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0"><i class="fas fa-bullhorn"></i></span>
+                    </div>
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">Si lo dejas vac&iacute;o se usa el icono por defecto seg&uacute;n el tipo. Ej: fa-store, fa-calendar-days</p>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div>
+                        <label class="form-label">URL de &quot;Ver m&aacute;s&quot; (opcional)</label>
+                        <input type="url" class="form-input" id="nf-link-url" placeholder="https://...">
+                    </div>
+                    <div>
+                        <label class="form-label">Texto del bot&oacute;n</label>
+                        <input type="text" class="form-input" id="nf-link-label" placeholder="Ver m&aacute;s" maxlength="40">
+                    </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div>
+                        <label class="form-label">Empieza a mostrarse (opcional)</label>
+                        <input type="datetime-local" class="form-input" id="nf-starts-at">
+                        <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">Vac&iacute;o = visible desde ya</p>
+                    </div>
+                    <div>
+                        <label class="form-label">Deja de mostrarse (opcional)</label>
+                        <input type="datetime-local" class="form-input" id="nf-expires-at">
+                        <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">Vac&iacute;o = sin caducidad</p>
+                    </div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.88rem">
+                        <input type="checkbox" id="nf-is-active" checked style="accent-color:var(--accent);width:18px;height:18px">
+                        Activa (visible en la home)
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.88rem">
+                        <input type="checkbox" id="nf-is-pinned" style="accent-color:var(--accent);width:18px;height:18px">
+                        Fijar arriba del panel <i aria-hidden="true" class="fas fa-thumbtack" style="font-size:0.72rem;color:var(--muted)"></i>
+                    </label>
+                </div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:24px;justify-content:flex-end">
+                <button class="btn-secondary" onclick="closeModal('notificationModal')">Cancelar</button>
+                <button class="btn-primary" onclick="saveNotification()"><i aria-hidden="true" class="fas fa-save"></i> Guardar</button>
+            </div>
+        </div>
+    </div>
+
     <!-- ====== MODAL: Sesión expirada (F-5.6) ====== -->
     <div class="modal-overlay" id="sessionExpiredModal" role="alertdialog" aria-modal="true" aria-labelledby="sessionExpiredTitle">
         <div class="modal-box" style="max-width:440px">
@@ -3187,6 +3309,8 @@
             // Cargar datos admin si corresponde
             if (userProfile.role === 'admin') {
                 await loadAdminData();
+                // [v2.0.31] Listeners del modal de notificaciones (una sola vez)
+                initNotificationFormListeners();
             }
 
             // [F-5.1+] Inicializar badge de operaciones pendientes y procesar cola si hay conexión
@@ -3333,7 +3457,8 @@
             const titles = {
                 'overview':'Resumen','my-places':'Mis Locales','add-place': editingPlaceId ? 'Editar Local' : 'Agregar Local',
                 'admin-places':'Todos los Locales','admin-subs':'Suscripciones','admin-users':'Usuarios',
-                'admin-log':'Historial de Pagos','admin-collections':'Colecciones','settings':'Configuración'
+                'admin-log':'Historial de Pagos','admin-collections':'Colecciones','settings':'Configuración',
+                'admin-notifications':'Notificaciones'
             };
             $('panelTitle').textContent = titles[panelId] || 'Panel';
 
@@ -3358,6 +3483,8 @@
             if (panelId === 'admin-users') renderAdminUsers();
             if (panelId === 'admin-log') renderAdminLog();
             if (panelId === 'admin-collections') renderAdminCollections();
+            // [v2.0.31] Notificaciones: cargar y pintar al entrar al panel
+            if (panelId === 'admin-notifications') { loadAdminNotifications().then(renderNotificationsAdminTable); }
             if (panelId === 'settings') renderSettings();
 
             if (window.innerWidth <= 1024) {
@@ -4930,6 +5057,13 @@
             allLogs = p4.data || [];
             allCollections = p5.data || [];
             allCollectionPlaces = p6.data || [];
+
+            // [v2.0.31] Notificaciones globales (consulta propia, tolerante a fallo:
+            // si la tabla aún no existe, el resto del admin sigue funcionando).
+            try {
+                const nres = await sb.from('notifications').select('*').order('created_at', { ascending: false });
+                allNotifications = nres.data || [];
+            } catch (e) { console.warn('notifications fetch error:', e); }
         }
 
         /* ========================================
@@ -5633,6 +5767,353 @@
             renderColPlacesList(colId);
             renderAdminCollections();
         };
+        /* ========================================
+           [v2.0.31] ADMIN: NOTIFICACIONES GLOBALES
+           ======================================== */
+/* ========================================
+   ADMIN: Notificaciones — estado + helpers
+   ======================================== */
+let allNotifications = [];   // filas CRUDAS de la tabla notifications
+
+/* Metadatos por tipo/prioridad para pintar la tabla (los colores usan
+   las variables del tema del dashboard). */
+const NOTIF_ADMIN_TYPE_META = {
+    nuevo_local:   { label: 'Nuevo local',    icon: 'fa-store',             color: 'var(--secondary)' },
+    mantenimiento: { label: 'Mantenimiento',  icon: 'fa-screwdriver-wrench', color: 'var(--amber)' },
+    evento:        { label: 'Evento',         icon: 'fa-calendar-days',      color: 'var(--pink, #ec4899)' },
+    info:          { label: 'Info',           icon: 'fa-bullhorn',           color: 'var(--accent)' }
+};
+const NOTIF_ADMIN_PRIO_META = {
+    normal:  { label: 'Normal',  color: 'var(--muted)' },
+    alta:    { label: 'Alta',    color: 'var(--amber)' },
+    urgente: { label: 'Urgente', color: '#ef4444' }
+};
+const NOTIF_ADMIN_DEFAULT_ICON = {
+    nuevo_local: 'fa-store', mantenimiento: 'fa-screwdriver-wrench',
+    evento: 'fa-calendar-days', info: 'fa-bullhorn'
+};
+
+/* Deriva el estado de una notificación (para la columna "Estado"):
+   · expirada   → is_active pero expires_at <= ahora (ya no se ve)
+   · programada → is_active pero starts_at > ahora (aún no se ve)
+   · activa     → is_active y dentro de la ventana
+   · inactiva   → el admin la desactivó a mano */
+function notifAdminStatus(n) {
+    const now = Date.now();
+    if (!n.is_active) return { key: 'inactive', label: 'Inactiva', badge: 'status-draft' };
+    const start = n.starts_at ? new Date(n.starts_at).getTime() : null;
+    const end = n.expires_at ? new Date(n.expires_at).getTime() : null;
+    if (start && start > now) return { key: 'scheduled', label: 'Programada', badge: 'status-pending' };
+    if (end && end <= now) return { key: 'expired', label: 'Expirada', badge: 'status-draft' };
+    return { key: 'active', label: 'Activa', badge: 'status-published' };
+}
+
+/* Badges con estilo inline (mismo idiom que renderAdminCollections). */
+function notifAdminTypeBadge(type) {
+    const m = NOTIF_ADMIN_TYPE_META[type] || NOTIF_ADMIN_TYPE_META.info;
+    return '<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:100px;font-size:0.72rem;font-weight:700;color:' + m.color + ';background:color-mix(in srgb,' + m.color + ' 12%,transparent);border:1px solid color-mix(in srgb,' + m.color + ' 30%,transparent)">' +
+        '<i aria-hidden="true" class="fas ' + m.icon + '" style="font-size:0.65rem"></i>' + escapeHtml(m.label) + '</span>';
+}
+function notifAdminPrioBadge(priority) {
+    const m = NOTIF_ADMIN_PRIO_META[priority] || NOTIF_ADMIN_PRIO_META.normal;
+    const style = priority === 'urgente'
+        ? 'padding:4px 10px;border-radius:100px;font-size:0.72rem;font-weight:700;color:' + m.color + ';background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35)'
+        : 'padding:4px 10px;border-radius:100px;font-size:0.72rem;font-weight:700;color:' + m.color + ';background:color-mix(in srgb,' + m.color + ' 12%,transparent);border:1px solid color-mix(in srgb,' + m.color + ' 30%,transparent)';
+    return '<span style="' + style + '">' + escapeHtml(m.label) + '</span>';
+}
+
+/* Carga las notificaciones (todas, incluidas inactivas/expiradas —
+   el admin las ve completas gracias a la policy is_admin()). */
+async function loadAdminNotifications() {
+    if (!isAdmin()) { allNotifications = []; return; }
+    try {
+        const { data, error } = await sb.from('notifications')
+            .select('*')
+            .order('created_at', { ascending: false });
+        if (error) { console.warn('Error cargando notificaciones:', error); return; }
+        allNotifications = data || [];
+    } catch (e) {
+        console.warn('Error inesperado cargando notificaciones:', e);
+    }
+}
+
+/* ========================================
+   ADMIN: Notificaciones — render de la tabla
+   ======================================== */
+function renderNotificationsAdminTable() {
+    const body = $('adminNotifBody');
+    const empty = $('adminNotifEmpty');
+    if (!body) return;
+
+    // Stats rápidos (mismo patrón que adminColStats)
+    const total = allNotifications.length;
+    const now = Date.now();
+    const activeWindow = allNotifications.filter(n => notifAdminStatus(n).key === 'active').length;
+    const scheduled = allNotifications.filter(n => notifAdminStatus(n).key === 'scheduled').length;
+    const expired = allNotifications.filter(n => notifAdminStatus(n).key === 'expired').length;
+
+    const stats = $('adminNotifStats');
+    if (stats) {
+        stats.innerHTML =
+            '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(139,92,246,0.12);color:var(--accent)"><i aria-hidden="true" class="fas fa-bell"></i></div><div><div class="admin-quick-stat-value">' + total + '</div><div class="admin-quick-stat-label">Total</div></div></div>' +
+            '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(34,197,94,0.12);color:var(--green)"><i aria-hidden="true" class="fas fa-check"></i></div><div><div class="admin-quick-stat-value">' + activeWindow + '</div><div class="admin-quick-stat-label">Activas ahora</div></div></div>' +
+            '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(245,158,11,0.12);color:var(--amber)"><i aria-hidden="true" class="fas fa-clock"></i></div><div><div class="admin-quick-stat-value">' + scheduled + '</div><div class="admin-quick-stat-label">Programadas</div></div></div>' +
+            '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(239,68,68,0.12);color:#ef4444"><i aria-hidden="true" class="fas fa-hourglass-end"></i></div><div><div class="admin-quick-stat-value">' + expired + '</div><div class="admin-quick-stat-label">Expiradas</div></div></div>';
+    }
+
+    if (total === 0) {
+        body.innerHTML = '';
+        if (empty) empty.style.display = 'block';
+        return;
+    }
+    if (empty) empty.style.display = 'none';
+
+    body.innerHTML = allNotifications.map(n => {
+        // [F-3.1] XSS: escapar TODO lo que viene de la DB.
+        const safeId = escapeHtml(n.id);
+        const safeTitle = escapeHtml(n.title || '');
+        const safeBody = escapeHtml(n.body || '');
+        const st = notifAdminStatus(n);
+        const pin = n.is_pinned ? ' <i aria-hidden="true" class="fas fa-thumbtack" style="color:var(--amber);font-size:0.68rem" title="Fijada arriba"></i>' : '';
+        return '<tr>' +
+            '<td><div style="display:flex;align-items:center;gap:10px"><div style="width:36px;height:36px;border-radius:10px;background:color-mix(in srgb,' + (NOTIF_ADMIN_TYPE_META[n.type] || NOTIF_ADMIN_TYPE_META.info).color + ' 12%,transparent);color:' + (NOTIF_ADMIN_TYPE_META[n.type] || NOTIF_ADMIN_TYPE_META.info).color + ';display:flex;align-items:center;justify-content:center;flex-shrink:0"><i aria-hidden="true" class="fas ' + (n.icon || (NOTIF_ADMIN_TYPE_META[n.type] || NOTIF_ADMIN_TYPE_META.info).icon) + '"></i></div><div style="min-width:0"><div style="font-weight:600;display:flex;align-items:center;gap:6px">' + safeTitle + pin + '</div><div style="font-size:0.72rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px">' + safeBody + '</div></div></div></td>' +
+            '<td>' + notifAdminTypeBadge(n.type) + '</td>' +
+            '<td>' + notifAdminPrioBadge(n.priority) + '</td>' +
+            '<td><span class="status-badge ' + st.badge + '">' + st.label + '</span>' +
+                (n.is_active && st.key !== 'active' ? '<div style="font-size:0.65rem;color:var(--muted);margin-top:3px">activada pero fuera de ventana</div>' : '') + '</td>' +
+            '<td style="font-size:0.75rem;color:var(--muted);white-space:nowrap">' + formatDate(n.created_at) + '</td>' +
+            '<td><div class="actions-cell">' +
+                '<button class="btn-admin btn-sm" aria-label="Editar notificación ' + safeTitle + '" onclick="openNotificationForm(\'' + safeId + '\')" title="Editar"><i aria-hidden="true" class="fas fa-edit"></i></button>' +
+                '<button class="' + (n.is_active ? 'btn-success' : 'btn-secondary') + ' btn-sm" aria-label="' + (n.is_active ? 'Desactivar' : 'Activar') + ' notificación ' + safeTitle + '" onclick="toggleNotificationActive(\'' + safeId + '\')" title="' + (n.is_active ? 'Desactivar' : 'Activar') + '"><i aria-hidden="true" class="fas fa-' + (n.is_active ? 'toggle-on' : 'toggle-off') + '"></i></button>' +
+                '<button class="btn-danger btn-sm" aria-label="Eliminar notificación ' + safeTitle + '" onclick="deleteNotification(\'' + safeId + '\')" title="Eliminar"><i aria-hidden="true" class="fas fa-trash"></i></button>' +
+            '</div></td>' +
+        '</tr>';
+    }).join('');
+}
+
+/* ========================================
+   ADMIN: Notificaciones — modal (crear/editar)
+   ======================================== */
+/* openNotificationForm(id?) — sin id abre vacío para crear; con id
+   precarga la notificación para editar. Icono: al cambiar el select de
+   tipo, si el campo icono estaba vacío O tenía el default del tipo
+   anterior, se actualiza al nuevo default (comodidad). */
+window.openNotificationForm = async function(id) {
+    if (!requireAdmin('abrir formulario de notificación')) return;
+
+    const n = id ? allNotifications.find(x => x.id === id) : null;
+
+    $('notifModalTitle').textContent = n ? 'Editar notificación' : 'Nueva notificación';
+    $('notifEditId').value = n ? n.id : '';
+    $('nf-title').value = n ? (n.title || '') : '';
+    $('nf-body').value = n ? (n.body || '') : '';
+    $('nf-type').value = n ? (n.type || 'info') : 'info';
+    $('nf-priority').value = n ? (n.priority || 'normal') : 'normal';
+    $('nf-icon').value = n ? (n.icon || '') : '';
+    $('nf-link-url').value = n ? (n.link_url || '') : '';
+    $('nf-link-label').value = n ? (n.link_label || '') : '';
+    // datetime-local espera "YYYY-MM-DDTHH:mm" en horario LOCAL.
+    // La DB guarda timestamptz (UTC): convertimos a local para editar
+    // y de vuelta a ISO al guardar (ver saveNotification).
+    $('nf-starts-at').value = toLocalDatetimeInput(n ? n.starts_at : null);
+    $('nf-expires-at').value = toLocalDatetimeInput(n ? n.expires_at : null);
+    $('nf-is-active').checked = n ? !!n.is_active : true;
+    $('nf-is-pinned').checked = n ? !!n.is_pinned : false;
+
+    updateNotifCharCounters();
+    updateNotifIconPreview();
+    openModal('notificationModal');
+    // Focus en el primer campo (openModal ya lo hace; explícito por claridad)
+    setTimeout(() => { try { $('nf-title').focus(); } catch (e) {} }, 60);
+};
+
+/* timestamptz (ISO UTC) → valor para <input type="datetime-local"> */
+function toLocalDatetimeInput(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const pad = x => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+           'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+/* Contadores de caracteres en vivo (title 120 / body 500). */
+function updateNotifCharCounters() {
+    const t = $('nf-title'), b = $('nf-body');
+    if (t) $('nf-title-count').textContent = String(t.value.length);
+    if (b) $('nf-body-count').textContent = String(b.value.length);
+}
+
+/* Preview del icono + default según tipo cuando el campo está vacío. */
+function updateNotifIconPreview() {
+    const iconInput = $('nf-icon');
+    const typeSelect = $('nf-type');
+    const preview = $('nf-icon-preview');
+    if (!iconInput || !typeSelect || !preview) return;
+    const raw = iconInput.value.trim();
+    const icon = /^fa-[a-z0-9-]+$/i.test(raw) ? raw
+               : NOTIF_ADMIN_DEFAULT_ICON[typeSelect.value] || 'fa-bullhorn';
+    preview.innerHTML = '<i class="fas ' + escapeHtml(icon) + '"></i>';
+}
+
+/* Listeners del modal (instalados una sola vez en el init). */
+function initNotificationFormListeners() {
+    const t = $('nf-title'), b = $('nf-body'), i = $('nf-icon'), ty = $('nf-type');
+    if (t) t.addEventListener('input', updateNotifCharCounters);
+    if (b) b.addEventListener('input', updateNotifCharCounters);
+    if (i) i.addEventListener('input', updateNotifIconPreview);
+    if (ty) ty.addEventListener('change', function () {
+        // Si el icono estaba vacío o era el default del tipo anterior,
+        // pasarlo al default del tipo nuevo.
+        const cur = (i.value || '').trim();
+        if (!cur || Object.values(NOTIF_ADMIN_DEFAULT_ICON).includes(cur)) {
+            i.value = NOTIF_ADMIN_DEFAULT_ICON[ty.value] || '';
+        }
+        updateNotifIconPreview();
+    });
+}
+
+/* ========================================
+   ADMIN: Notificaciones — guardar (crear/editar)
+   ======================================== */
+window.saveNotification = async function() {
+    if (!requireAdmin('guardar notificación')) return;
+
+    const editId = $('notifEditId').value;
+    const title = $('nf-title').value.trim();
+    const body = $('nf-body').value.trim();
+    const type = $('nf-type').value;
+    const priority = $('nf-priority').value;
+    const iconRaw = $('nf-icon').value.trim();
+    const icon = /^fa-[a-z0-9-]+$/i.test(iconRaw) ? iconRaw : null; // null → default por tipo en la home
+    const linkUrl = $('nf-link-url').value.trim();
+    const linkLabel = $('nf-link-label').value.trim() || 'Ver más';
+    const startsAt = $('nf-starts-at').value ? new Date($('nf-starts-at').value).toISOString() : null;
+    const expiresAt = $('nf-expires-at').value ? new Date($('nf-expires-at').value).toISOString() : null;
+    const isActive = $('nf-is-active').checked;
+    const isPinned = $('nf-is-pinned').checked;
+
+    // Validaciones (los CHECK de la DB son la última barrera)
+    if (!title) { showToast('El título es obligatorio', true); return; }
+    if (title.length > 120) { showToast('El título no puede pasar de 120 caracteres', true); return; }
+    if (!body) { showToast('El mensaje es obligatorio', true); return; }
+    if (body.length > 500) { showToast('El mensaje no puede pasar de 500 caracteres', true); return; }
+    if (linkUrl && !/^https?:\/\//i.test(linkUrl)) { showToast('La URL debe empezar por http:// o https://', true); return; }
+    if (startsAt && expiresAt && new Date(expiresAt) <= new Date(startsAt)) {
+        showToast('La fecha de expiración debe ser posterior a la de inicio', true); return;
+    }
+
+    // Botón en "guardando..." para evitar doble submit
+    const saveBtn = document.querySelector('#notificationModal .btn-primary');
+    const originalHtml = saveBtn ? saveBtn.innerHTML : '';
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.innerHTML = '<i aria-hidden="true" class="fas fa-spinner fa-spin"></i> Guardando…'; }
+
+    try {
+        let error;
+        if (editId) {
+            ({ error } = await sb.from('notifications').update({
+                title, body, type, icon, link_url: linkUrl || null,
+                link_label: linkLabel, priority, is_active: isActive, is_pinned: isPinned,
+                starts_at: startsAt, expires_at: expiresAt
+                // updated_at lo pone el trigger trg_notifications_updated_at
+            }).eq('id', editId));
+        } else {
+            ({ error } = await sb.from('notifications').insert({
+                title, body, type, icon, link_url: linkUrl || null,
+                link_label: linkLabel, priority, is_active: isActive, is_pinned: isPinned,
+                starts_at: startsAt, expires_at: expiresAt,
+                created_by: currentUser ? currentUser.id : null
+            }));
+        }
+        if (error) {
+            showToast('Error: ' + error.message, true);
+            if (typeof handleAuthError === 'function') await handleAuthError(error, () => saveNotification());
+            return;
+        }
+        showToast(editId ? 'Notificación actualizada' : 'Notificación creada');
+        closeModal('notificationModal');
+        await loadAdminNotifications();
+        renderNotificationsAdminTable();
+        // Invalidar el cache de la home en ESTE navegador para verla al instante
+        invalidateHomeNotificationsCache();
+    } catch (err) {
+        console.warn('Error inesperado guardando notificación:', err);
+        showToast('Error inesperado al guardar. Revisa tu conexión.', true);
+    } finally {
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = originalHtml; }
+    }
+};
+
+/* ========================================
+   ADMIN: Notificaciones — eliminar / toggle activo
+   ======================================== */
+window.deleteNotification = async function(id) {
+    if (!requireAdmin('eliminar notificación')) return;
+    const n = allNotifications.find(x => x.id === id);
+    if (!n) return;
+    // Confirmación nativa (mismo patrón que deleteCollection; el dashboard
+    // no carga SweetAlert2).
+    if (!confirm('Eliminar la notificación "' + n.title + '"? Esta acción no se puede deshacer.')) return;
+
+    const { error } = await sb.from('notifications').delete().eq('id', id);
+    if (error) {
+        showToast('Error: ' + error.message, true);
+        if (typeof handleAuthError === 'function') await handleAuthError(error, () => deleteNotification(id));
+        return;
+    }
+    showToast('Notificación eliminada');
+    await loadAdminNotifications();
+    renderNotificationsAdminTable();
+    invalidateHomeNotificationsCache();
+};
+
+window.toggleNotificationActive = async function(id) {
+    if (!requireAdmin('cambiar estado de notificación')) return;
+    const n = allNotifications.find(x => x.id === id);
+    if (!n) return;
+    const next = !n.is_active;
+
+    const { error } = await sb.from('notifications')
+        .update({ is_active: next })
+        .eq('id', id);
+    if (error) {
+        showToast('Error: ' + error.message, true);
+        if (typeof handleAuthError === 'function') await handleAuthError(error, () => toggleNotificationActive(id));
+        return;
+    }
+    // Actualizar en memoria y re-render en sitio (sin recargar la página)
+    n.is_active = next;
+    renderNotificationsAdminTable();
+    showToast(next ? 'Notificación activada' : 'Notificación desactivada');
+    invalidateHomeNotificationsCache();
+};
+
+/* Invalida el cache de notificaciones de la home pública en ESTE
+   navegador (si el admin tiene la home abierta en otra pestaña, el
+   evento 'storage' la refresca; mismo truco que
+   sabormap_published_places_cache). */
+// FIX notif: antes escribía notifications: [] — eso PISABA el cache offline
+// de la home (si luego abría la home sin red, no veía NADA). Ahora se
+// escribe un payload con la flag 'invalidated' SIN tocar los datos: la
+// home (listener storage + arranque) ve la flag y hace fetch fresco, y si
+// el fetch falla, el cache anterior sigue intacto.
+function invalidateHomeNotificationsCache() {
+    try {
+        var raw = localStorage.getItem('sabormap_notifications_cache');
+        var current = null;
+        try { current = raw ? JSON.parse(raw) : null; } catch (e2) { current = null; }
+        localStorage.setItem('sabormap_notifications_cache', JSON.stringify({
+            savedAt: current && current.savedAt ? current.savedAt : 0,
+            version: 1,
+            notifications: current && Array.isArray(current.notifications) ? current.notifications : [],
+            invalidated: true,
+            invalidatedAt: Date.now()
+        }));
+        // La home escucha el evento 'storage' → ve 'invalidated' y refetchea;
+        // el cache de datos NO se destruye (offline sigue funcionando).
+    } catch (e) { /* sin localStorage no pasa nada */ }
+}
+
         /* ========================================
            SETTINGS: Renderizar
         ======================================== */
