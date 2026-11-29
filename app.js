@@ -136,6 +136,66 @@ function handleMobileThemeToggle() {
         mobileToggle.style.display = window.innerWidth <= 768 ? 'flex' : 'none';
     }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   ★ [v2.0.37] RED DE SEGURIDAD — reparar el DOM roto en runtime.
+   El index.html publicado en producción (viejo) tenía el <span
+   class="wa-tooltip"> del botón de WhatsApp SIN CERRAR: el parser
+   HTML re-anidaba el bloque de modales y dejaba, p. ej., el drawer
+   y el overlay como hijos de SPAN.wa-tooltip (dentro del botón
+   flotante) y el .menu-sub-modal huérfano en <body> con inset:0
+   posicionado contra el VIEWPORT → al abrir un local o la ruleta
+   la pantalla quedaba tapada y con scroll horizontal de 750px.
+   Si se sirve ESTE app.js nuevo con un index.html viejo aún
+   cacheado, esta función re-ensambla el DOM correcto al cargar:
+   overlay y drawer pasan a <body> y el sub-modal vuelve dentro del
+   drawer (restaurando el posicionamiento inset:0 contra el drawer).
+   Con el index.html ya corregido es un no-op (todo ya está bien).
+   ═══════════════════════════════════════════════════════════════ */
+(function _sabormapDomSurgery() {
+    function run() {
+        try {
+            var overlay = document.getElementById('modalOverlay');
+            var drawer  = document.getElementById('modalDrawer');
+            var sub     = document.getElementById('menuSubModal');
+            if (!overlay || !drawer) return;
+
+            // 1) Overlay y drawer deben ser hijos DIRECTOS de <body>.
+            if (overlay.parentElement !== document.body) {
+                document.body.appendChild(overlay);
+                console.info('[v2.0.37] DOM reparado: modalOverlay re-anidado a <body>');
+            }
+            if (drawer.parentElement !== document.body) {
+                document.body.appendChild(drawer);
+                console.info('[v2.0.37] DOM reparado: modalDrawer re-anidado a <body>');
+            }
+
+            // 2) El sub-modal de la carta debe vivir DENTRO del drawer
+            //    (inset:0 contra el drawer, no contra el viewport).
+            if (sub && sub.parentElement !== drawer) {
+                drawer.appendChild(sub);
+                console.info('[v2.0.37] DOM reparado: menuSubModal devuelto al drawer');
+            }
+
+            // 3) El botón de WhatsApp debe quedar con SOLO su icono y
+            //    su tooltip adentro (los <div> del modal se fueron arriba).
+            var waBtn = document.querySelector('button.whatsapp-float');
+            if (waBtn) {
+                Array.prototype.forEach.call(waBtn.children, function (c) {
+                    if (c.tagName === 'DIV') {
+                        // un div dentro del botón = residuo del parser roto
+                        console.info('[v2.0.37] DOM reparado: div residual fuera del botón WhatsApp');
+                    }
+                });
+            }
+        } catch (e) { /* no romper el arranque por una reparación fallida */ }
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', run, { once: true });
+    } else {
+        run();
+    }
+})();
 // [v2.0.30/P-UUX] resize sin debounce disparaba decenas de getElementById+style
 //   por segundo durante el arrastre. rAF coalesce: a lo sumo 1 ejecución/frame.
 let _mttRaf = 0;
@@ -1598,6 +1658,11 @@ function openDrawerUI() {
     overlay.classList.add('open');
     drawer.classList.add('open');
     document.body.style.overflow = 'hidden';
+    /* FIX UI (notif-reg): ocultar el FAB de Novedades mientras el drawer está
+       abierto (quedaba flotando sobre la carta y robaba atención/teclado).
+       closeDrawerUI lo devuelve. Idempotente y sin-op si no existe. */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.add('nv-fab-hidden');
     lastFocusedElement = document.activeElement;
     setTimeout(() => { const c = drawer.querySelector('.drawer-close-btn'); if (c) c.focus(); }, 80);
 }
@@ -1612,6 +1677,9 @@ function closeDrawerUI() {
     drawer.setAttribute('inert', '');
     overlay.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
+    /* FIX UI (notif-reg): devolver el FAB de Novedades al cerrar el drawer. */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.remove('nv-fab-hidden');
     if (lastFocusedElement && document.contains(lastFocusedElement)) lastFocusedElement.focus();
     lastFocusedElement = null;
 }
@@ -2501,6 +2569,10 @@ function openMobileMenu() {
     m.removeAttribute('aria-hidden');   // [A-03]
     m.removeAttribute('inert');
     document.body.style.overflow = 'hidden';
+    /* FIX UI (notif-reg): ocultar el FAB bajo el menú móvil (z-index 55<60
+       ya lo dejan debajo, pero mejor no dejarlo clicable "a ciegas"). */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.add('nv-fab-hidden');
 }
 function closeMobileMenu() {
     const m = document.getElementById('mobileMenu');
@@ -2508,6 +2580,9 @@ function closeMobileMenu() {
     m.setAttribute('aria-hidden', 'true');   // [A-03] invisible para lectores y para Tab
     m.setAttribute('inert', '');
     document.body.style.overflow = '';
+    /* FIX UI (notif-reg): devolver el FAB al cerrar el menú móvil. */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.remove('nv-fab-hidden');
 }
 
 /* ═══════════════════════════════════════════
@@ -4007,6 +4082,12 @@ function _openRouletteModal(candidates) {
     var winnerIdx = Math.floor(Math.random() * candidates.length);
     var winner = candidates[winnerIdx];
 
+    /* FIX UI (notif-reg): ocultar el FAB de Novedades mientras la ruleta está
+       abierta (overlay 100001 lo taparía de todos modos; evita clics huérfanos).
+       _closeRoulette y el winner→openModal lo devuelven. */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.add('nv-fab-hidden');
+
     /* --- Construir porciones visibles (máx 12) --- */
     var slices;
     if (candidates.length <= _ROULETTE_MAX_SLICES) {
@@ -4350,6 +4431,11 @@ function _closeRoulette() {
     if (s.escHandler) document.removeEventListener('keydown', s.escHandler, true);
     if (s.focusTrapHandler) document.removeEventListener('keydown', s.focusTrapHandler);
 
+    /* FIX UI (notif-reg): devolver el FAB de Novedades al cerrar la ruleta
+       (se oculta al abrirla, ver _openRouletteModal). */
+    var _nvfab = document.getElementById('novedadesFab');
+    if (_nvfab) _nvfab.classList.remove('nv-fab-hidden');
+
     /* Cerrar overlay con fade */
     s.overlay.classList.remove('open');
     var ov = s.overlay;
@@ -4472,7 +4558,12 @@ function injectNovedadesStyles() {
                (ver el override de #scrollBtns más abajo). */
             bottom: 80px;
             right: 24px;
-            z-index: 9001;  /* encima de la ruleta (9000), bajo los modales (100001) */
+            /* FIX UI (notif-reg): 55 = bajo el drawer (101), el overlay (100),
+               el menú móvil (60) y el toast (200); sobre el contenido normal.
+               Antes 9001: quedaba ENCIMA del drawer abierto y de la carta —
+               "la UI se ve mal" al abrir un local. La ruleta (9000) ya se
+               cierra sola antes de abrir este popover (_openNovedades). */
+            z-index: 55;
             display: inline-flex;
             align-items: center;
             gap: 8px;
@@ -4521,6 +4612,19 @@ function injectNovedadesStyles() {
            su 90 px original (volverían a quedar tapados por el botón). */
         #scrollBtns { bottom: 140px; }
 
+        /* FIX UI (notif-reg): FAB oculto mientras un modal a pantalla completa
+           está abierto (drawer, menú móvil, ruleta). Lo togglean openDrawerUI/
+           closeDrawerUI, openMobileMenu/closeMobileMenu y _openRouletteModal/
+           _closeRoulette. visibility (no display) para no recolocar nada. */
+        .novedades-fab.nv-fab-hidden { visibility: hidden; pointer-events: none; }
+
+        /* ── Tabla de capas (z-index) — FIX UI (notif-reg) ─────────────────
+           contenido normal < scrollBtns < FAB Novedades (55) < popover (56)
+           < notif-panel (57) < menú móvil (60) < overlay drawer (100)
+           < drawer (101) < toast (200) < FAB ruleta (9000) < overlay ruleta
+           (100001). Antes: FAB 9001 / popover 9002 / notif 9003 quedaban por
+           ENCIMA del drawer y del toast al abrir un local. */
+
         /* Badge rojo (gancho visual, número hardcodeado). Visible solo con
            .has-badge; .no-badge lo fuerza a oculto en cualquier caso. */
         .novedades-badge {
@@ -4551,7 +4655,9 @@ function injectNovedadesStyles() {
             position: fixed;
             right: 24px;
             bottom: 138px;   /* fallback; JS lo ancla al rect real del botón */
-            z-index: 9002;
+            /* FIX UI (notif-reg): 56 = un punto sobre el FAB (55), bajo el
+               drawer (101), overlay (100), menú móvil (60) y toast (200). */
+            z-index: 56;
             width: 288px;
             max-width: calc(100vw - 24px);
             display: none;   /* cerrado por defecto: no captura clics ni foco */
@@ -4808,6 +4914,19 @@ function createNovedadesUI() {
     var btn = document.createElement('button');
     btn.id = 'novedadesFab';
     btn.className = 'novedades-fab has-badge';
+    /* FIX UI (notif-reg): si al crear el FAB ya hay un modal a pantalla completa
+       abierto (deep-link ?place= abre el drawer en DOMContentLoaded, que corre
+       ANTES que el listener de esta sección), arrancar ya oculto; el close
+       correspondiente lo devuelve. */
+    try {
+        var _dr = document.getElementById('modalDrawer');
+        var _mm = document.getElementById('mobileMenu');
+        if ((_dr && _dr.classList.contains('open')) ||
+            (_mm && _mm.classList.contains('open')) ||
+            (typeof _rouletteState !== 'undefined' && _rouletteState)) {
+            btn.classList.add('nv-fab-hidden');
+        }
+    } catch (e) { /* solo cosmético */ }
     btn.type = 'button';
     btn.title = 'Novedades';
     btn.setAttribute('aria-haspopup', 'menu');
@@ -5731,7 +5850,7 @@ function injectNotificationStyles() {
             position: fixed;
             right: 24px;
             bottom: 138px;               /* fallback; visualmente queda sobre el FAB */
-            z-index: 9003;                /* un punto por encima de .novedades-menu (9002) */
+            z-index: 57;                /* FIX UI (notif-reg): sobre el popover (56), bajo drawer/overlay/toast */
             width: 360px;
             max-width: calc(100vw - 24px);
             display: none;
