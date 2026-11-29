@@ -5090,3 +5090,1125 @@ window.setNovedadesBadge = setNovedadesBadge;
 window.initNovedades = initNovedades;
 
 /* ═══════════════════════════════════════════ FIN NOVEDADES ═══════════════════════════════════════════ */
+
+
+/* ═════════════════════════════════ NOTIFICACIONES GLOBALES ═════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════════════════════════════════════
+   [v2.0.31] NOTIFICACIONES GLOBALES — Supabase (proyecto principal)
+   ─────────────────────────────────────────────────────────────────────────────────────────────────
+   Conecta la sección "Notificaciones globales" del popover de Novedades
+   (novedades-seccion.js, botón campana #novedadesFab) con la tabla
+   `notifications` del proyecto principal (cfmqwnfimpfuivqmsxju, el mismo
+   de places). El admin las gestiona desde dashboard.html.
+
+   Flujo:
+     · loadNotificationsFromSupabase() — SELECT con reintentos (backoff
+       300/900/2700 ms, igual que loadPlacesFromSupabase) + cache en
+       localStorage (offline-first, mismo patrón que
+       sabormap_published_places_cache).
+     · Orden: is_pinned DESC → priority (urgente>alta>normal) → created_at
+       DESC. La prioridad no es alfabética en SQL, así que se ordena en
+       el cliente tras el fetch (el SELECT de la home solo filtra la
+       ventana activa; la RLS ya limita qué ve el anon).
+     · Badge: nº de notificaciones activas cuyo id NO está en
+       localStorage[sabormap_notifications_read]. Se pinta con
+       setNovedadesBadge() (API pública de novedades-seccion.js) y se
+       anuncia con aria-live="polite".
+     · Lecturas: click en una notificación o "Marcar todas como leídas".
+       Abrir el panel NO marca nada. Se persiste en localStorage Y en la
+       tabla notification_reads (INSERT best-effort con device_id; si
+       falla red, solo localStorage — offline es offline).
+     · Realtime: canal 'notifications-live' sobre postgres_changes. Si
+       Realtime no está habilitado en la tabla, subscribe() recibe
+       CHANNEL_ERROR/TIMED_OUT y no pasa nada: queda el polling.
+     · Polling: visibilitychange con >5 min oculta + intervalo de 5 min
+       (solo si la pestaña está visible).
+
+   Este bloque es AUTOCONTENIDO: se pega al final de app.js y se arrastra
+   solo (mismo patrón que la ruleta y novedades). No toca el
+   DOMContentLoaded principal. Las funciones de novedades-seccion.js se
+   referencian con typeof para no romper nada si ese archivo no cargó.
+   ═══════════════════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ─── Estado global ─── */
+let globalNotifications = [];        // notificaciones activas (ventana vigente)
+let notificationsUnreadCount = 0;    // derivado: activas - leídas
+let notificationsLoaded = false;     // true tras el primer fetch/cache exitoso
+let notificationsLoading = false;    // evita fetchs concurrentes
+let notificationsRealtimeOn = false; // canal realtime suscrito con éxito
+
+const NOTIFICATIONS_CACHE_KEY = 'sabormap_notifications_cache';
+const READ_IDS_KEY = 'sabormap_notifications_read';
+const NOTIFICATIONS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días (mismo criterio que places)
+const NOTIFICATIONS_POLL_MS = 5 * 60 * 1000;                // polling de respaldo: 5 min
+
+/* Metadatos por tipo (icono FA + color CSS). Los colores usan las
+   variables del tema activo, con fallbacks hex oscuros como todo el
+   resto de la app. */
+const NOTIF_TYPE_META = {
+    nuevo_local:   { icon: 'fa-store',            color: 'var(--secondary, #06b6d4)' },
+    mantenimiento: { icon: 'fa-screwdriver-wrench', color: 'var(--amber, #f59e0b)' },
+    evento:        { icon: 'fa-calendar-days',    color: 'var(--pink, #ec4899)' },
+    info:          { icon: 'fa-bullhorn',         color: 'var(--accent, #8b5cf6)' }
+};
+const NOTIF_PRIORITY_META = {
+    normal:  { label: 'Normal',  color: 'var(--muted, #94a3b8)' },
+    alta:    { label: 'Alta',    color: 'var(--amber, #f59e0b)' },
+    urgente: { label: 'Urgente', color: '#ef4444' }
+};
+const NOTIF_PRIORITY_ORDER = { urgente: 3, alta: 2, normal: 1 };
+const NOTIF_TYPE_DEFAULT_ICON = {
+    nuevo_local: 'fa-store', mantenimiento: 'fa-screwdriver-wrench',
+    evento: 'fa-calendar-days', info: 'fa-bullhorn'
+};
+
+/* Estado interno del panel (abierto/cerrado + refs). */
+var _npanel = { open: false, lastFocused: null, escInstalled: false, pollTimer: 0, visibleTS: Date.now() };
+
+/* ─── Sanitización (reusa los helpers globales de app.js si existen;
+       fallbacks locales para que el bloque sea autocontenido) ─── */
+function _notifEsc(s) {
+    if (typeof escapeHtmlLight === 'function') return escapeHtmlLight(s);
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function _notifEscAttr(s) {
+    if (typeof escAttr === 'function') return escAttr(s);
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/* Icono FA: solo fa[-somethings] (evita inyectar clases arbitrarias). */
+function _notifSafeIcon(icon, type) {
+    var raw = String(icon || '').trim();
+    if (/^(fa[bsrl]?\s+)?fa-[a-z0-9-]+$/i.test(raw)) return _notifEscAttr(raw);
+    return NOTIF_TYPE_DEFAULT_ICON[type] || 'fa-bullhorn';
+}
+
+/* ═════════════════════════════════
+   CACHE (localStorage, offline-first)
+   ═════════════════════════════════ */
+function loadCachedNotifications() {
+    try {
+        const raw = localStorage.getItem(NOTIFICATIONS_CACHE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.notifications)) return [];
+        // FIX notif: cache marcado 'invalidated' por el dashboard (el admin
+        // acaba de crear/editar/desactivar algo). No lo usamos como estado
+        // inicial — solo como fallback offline — para no pintar notificaciones
+        // ya desactivadas/expiradas mientras llega el fetch fresco.
+        if (parsed.invalidated && navigator.onLine) {
+            console.info('[notif] Cache invalidado por el dashboard — esperando fetch fresco');
+            return [];
+        }
+        const age = Date.now() - (parsed.savedAt || 0);
+        if (age > NOTIFICATIONS_CACHE_TTL_MS) {
+            console.info('[notif] Cache de notificaciones expirado hace ' +
+                Math.round(age / 86400000) + ' días — usándolo como fallback offline');
+        }
+        return parsed.notifications;
+    } catch (e) {
+        console.warn('[notif] Error leyendo cache de notificaciones:', e);
+        return [];
+    }
+}
+
+function saveCachedNotifications(list) {
+    if (!Array.isArray(list)) return;
+    const minimal = list.map(n => ({
+        id: n.id, title: n.title, body: n.body, type: n.type,
+        icon: n.icon, link_url: n.link_url, link_label: n.link_label,
+        priority: n.priority, is_pinned: n.is_pinned,
+        starts_at: n.starts_at, expires_at: n.expires_at,
+        created_at: n.created_at
+    }));
+    try {
+        localStorage.setItem(NOTIFICATIONS_CACHE_KEY, JSON.stringify({
+            savedAt: Date.now(), version: 1, notifications: minimal
+        }));
+    } catch (e) {
+        // localStorage lleno: purge del propio cache y reintento único
+        // (mismo patrón que saveCachedPublishedPlaces).
+        if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
+            try { localStorage.removeItem(NOTIFICATIONS_CACHE_KEY); } catch (e2) {}
+            try {
+                localStorage.setItem(NOTIFICATIONS_CACHE_KEY, JSON.stringify({
+                    savedAt: Date.now(), version: 1, notifications: minimal
+                }));
+            } catch (e2) { console.warn('[notif] No se pudo guardar ni tras purge:', e2); }
+        } else {
+            console.warn('[notif] No se pudo guardar cache de notificaciones:', e);
+        }
+    }
+}
+
+/* Lee los IDs marcados como leídos. Devuelve un Set<string>. */
+function getReadNotificationIds() {
+    try {
+        const raw = localStorage.getItem(READ_IDS_KEY);
+        if (!raw) return new Set();
+        const arr = JSON.parse(raw);
+        return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch (e) {
+        return new Set();
+    }
+}
+function saveReadNotificationIds(set) {
+    try {
+        // Acotar a las notificaciones conocidas + últimas 500 leídas:
+        // evita que el array crezca para siempre con IDs ya borrados de DB.
+        const known = new Set(globalNotifications.map(n => String(n.id)));
+        const kept = Array.from(set).filter(id => known.has(id));
+        const rest = Array.from(set).filter(id => !known.has(id)).slice(-500);
+        localStorage.setItem(READ_IDS_KEY, JSON.stringify(kept.concat(rest)));
+    } catch (e) {
+        console.warn('[notif] No se pudieron guardar las lecturas:', e);
+    }
+}
+
+/* device_id local (uuid v4 en localStorage) — se envía a
+   notification_reads para métricas del admin cuando hay red. */
+function getNotificationDeviceId() {
+    try {
+        let did = localStorage.getItem('sabormap_device_id');
+        if (!did) {
+            did = (crypto.randomUUID && crypto.randomUUID()) ||
+                  'xxxxxxxxyxxx'.replace(/[xy]/g, function (c) {
+                      var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+                      return v.toString(16);
+                  }) + '-' + Date.now().toString(16);
+            localStorage.setItem('sabormap_device_id', did);
+        }
+        return did;
+    } catch (e) { return null; }
+}
+
+/* Registra la lectura en Supabase (best-effort, fire-and-forget).
+   Si hay sesión de comensal (sbFoodies), manda también user_id como
+   metadato informativo (la auth del proyecto principal no conoce a ese
+   usuario, pero la columna es text/uuid libre). */
+function pushNotificationReadToServer(notificationId) {
+    if (!sb) return;
+    var row = {
+        notification_id: notificationId,
+        device_id: getNotificationDeviceId()
+    };
+    if (typeof currentFoodie !== 'undefined' && currentFoodie && currentFoodie.id) {
+        row.user_id = currentFoodie.id;
+    }
+    sb.from('notification_reads').insert(row)
+        .then(function (res) {
+            if (res && res.error) {
+                // 42501 (RLS) u otros: silencioso, localStorage ya quedó
+                console.info('[notif] Lectura no registrada en servidor:', res.error.message);
+            }
+        })
+        .catch(function () { /* offline: solo localStorage */ });
+}
+
+/* ═════════════════════════════════
+   FETCH desde Supabase (con reintentos)
+   ═════════════════════════════════ */
+/* [v2.0.31/RES] Reintentos con backoff exponencial 300/900/2700 ms,
+   igual que loadPlacesFromSupabase. La ventana activa la garantiza la
+   RLS para anon; aun así pedimos is_active=true y filtramos
+   starts/expires en el cliente por si el cliente tuviera una sesión
+   autenticada (el admin vería TODO desde su navegador — no queremos
+   mostrarle borradores en la home). */
+async function loadNotificationsFromSupabase() {
+    if (!sb) { console.info('[notif] Supabase no disponible — solo cache local'); return false; }
+    if (notificationsLoading) return true; // ya hay un fetch en curso
+    notificationsLoading = true;
+    const MAX_ATTEMPTS = 3;
+    let lastErr = null;
+    try {
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            try {
+                const { data, error } = await sb
+                    .from('notifications')
+                    .select('id,title,body,type,icon,link_url,link_label,priority,is_pinned,starts_at,expires_at,created_at')
+                    .eq('is_active', true)
+                    .order('created_at', { ascending: false })
+                    .limit(50);
+
+                if (error) throw error; // reintentable (PostgREST transitorio)
+
+                const now = Date.now();
+                // Filtro defensivo de ventana (starts_at/expires_at):
+                // la RLS ya lo garantiza para anon, pero si este navegador
+                // tuviera una sesión del proyecto principal (p. ej. el admin
+                // probando la home), la RLS devolvería TODO — no queremos
+                // mostrarle programadas/expiradas en la home pública.
+                const windowOk = (Array.isArray(data) ? data : []).filter(n => {
+                    if (!n || !n.id) return false;
+                    const start = n.starts_at ? new Date(n.starts_at).getTime() : null;
+                    const end = n.expires_at ? new Date(n.expires_at).getTime() : null;
+                    if (start && start > now) return false;  // programada: aún no
+                    if (end && end <= now) return false;      // expirada
+                    return true;
+                });
+
+                // Orden definitivo: is_pinned → priority → created_at
+                windowOk.sort((a, b) => {
+                    if (!!b.is_pinned !== !!a.is_pinned) return b.is_pinned ? 1 : -1;
+                    const pA = NOTIF_PRIORITY_ORDER[a.priority] || 1;
+                    const pB = NOTIF_PRIORITY_ORDER[b.priority] || 1;
+                    if (pB !== pA) return pB - pA;
+                    return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+                });
+
+                globalNotifications = windowOk;
+                notificationsLoaded = true;
+                saveCachedNotifications(windowOk);
+                console.info('[notif] ' + windowOk.length + ' notificaciones activas cargadas (intento ' + attempt + ')');
+
+                updateNotificationsUnreadCount();
+                if (_npanel.open) renderNotificationsPanel();
+                notificationsLoading = false;
+                return true;
+            } catch (err) {
+                lastErr = err;
+                console.warn('[notif] intento ' + attempt + '/' + MAX_ATTEMPTS + ' falló:', err);
+                if (attempt < MAX_ATTEMPTS) {
+                    await new Promise(r => setTimeout(r, 300 * Math.pow(3, attempt - 1)));
+                }
+            }
+        }
+        // Todos los intentos fallaron: NO tocamos el cache ni el estado.
+        console.warn('[notif] Error cargando notificaciones tras reintentos:', lastErr);
+        // FIX notif: error audible para el usuario (antes solo console.warn
+        // silencioso). Solo si NO hay nada pintado aún: si el cache ya dejó
+        // datos en pantalla, no molestar con un toast en cada fallo de red.
+        if (notificationsLoaded === false && typeof showToast === 'function') {
+            showToast('No se pudieron cargar las notificaciones');
+        }
+        notificationsLoading = false;
+        return false;
+    } finally {
+        notificationsLoading = false;
+    }
+}
+
+/* ═════════════════════════════════
+   BADGE / CONTADOR
+   ═════════════════════════════════ */
+function updateNotificationsUnreadCount() {
+    const read = getReadNotificationIds();
+    notificationsUnreadCount = globalNotifications.reduce(
+        (acc, n) => acc + (read.has(String(n.id)) ? 0 : 1), 0);
+
+    // Pintar el badge del FAB de Novedades (API pública de novedades-seccion.js)
+    if (typeof setNovedadesBadge === 'function') {
+        setNovedadesBadge(notificationsUnreadCount);
+    }
+    // Anunciar el cambio para lectores de pantalla (aria-live polite).
+    const live = document.getElementById('notifAriaLive');
+    if (live) {
+        live.textContent = notificationsUnreadCount > 0
+            ? notificationsUnreadCount + (notificationsUnreadCount === 1 ? ' notificación sin leer' : ' notificaciones sin leer')
+            : 'No hay notificaciones sin leer';
+    }
+    // El aria-label del FAB también refleja el contador (el badge en sí
+    // es aria-hidden: decorativo).
+    const fab = document.getElementById('novedadesFab');
+    if (fab) {
+        fab.setAttribute('aria-label', notificationsUnreadCount > 0
+            ? 'Novedades: ' + notificationsUnreadCount + ' notificaciones sin leer'
+            : 'Novedades');
+    }
+}
+
+/* ═════════════════════════════════
+   FECHA RELATIVA
+   ═════════════════════════════════ */
+function notifTimeAgo(iso) {
+    if (!iso) return '';
+    const then = new Date(iso).getTime();
+    if (!then || isNaN(then)) return '';
+    const diff = Date.now() - then;
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return 'ahora mismo';
+    if (min < 60) return 'hace ' + min + (min === 1 ? ' min' : ' min');
+    const h = Math.floor(min / 60);
+    if (h < 24) return 'hace ' + h + (h === 1 ? ' h' : ' h');
+    const d = Math.floor(h / 24);
+    if (d === 1) return 'ayer';
+    if (d < 7) return 'hace ' + d + ' días';
+    return new Date(then).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+}
+
+/* ═════════════════════════════════
+   RENDER DEL PANEL
+   ═════════════════════════════════ */
+/* renderNotificationsPanel() — (re)pinta la lista dentro del contenedor
+   #notifPanelBody. Skeleton si aún no hay datos; vacío si no hay
+   notificaciones; ítems con icono por tipo, badge de prioridad, título,
+   body clamp 2 líneas, fecha relativa y "Ver más" si hay link. */
+function renderNotificationsPanel() {
+    const body = document.getElementById('notifPanelBody');
+    if (!body) return;
+
+    // Skeleton shimmer mientras carga (primer arranque sin cache)
+    if (!notificationsLoaded) {
+        body.innerHTML =
+            '<div class="notif-skeleton"></div>' +
+            '<div class="notif-skeleton short"></div>' +
+            '<div class="notif-skeleton"></div>';
+        return;
+    }
+
+    if (!globalNotifications.length) {
+        body.innerHTML =
+            '<div class="notif-empty">' +
+                '<i class="fas fa-bell-slash" aria-hidden="true"></i>' +
+                '<p>No hay novedades por ahora</p>' +
+            '</div>';
+        return;
+    }
+
+    const read = getReadNotificationIds();
+    body.innerHTML = globalNotifications.map(function (n) {
+        const meta = NOTIF_TYPE_META[n.type] || NOTIF_TYPE_META.info;
+        const prio = NOTIF_PRIORITY_META[n.priority] || NOTIF_PRIORITY_META.normal;
+        const isUnread = !read.has(String(n.id));
+        const icon = _notifSafeIcon(n.icon, n.type);
+        const link = n.link_url
+            ? '<a class="notif-link" href="' + (typeof safeHref === 'function' ? safeHref(n.link_url) : '#') + '" target="_blank" rel="noopener noreferrer">' +
+                _notifEsc(n.link_label || 'Ver más') + ' <i class="fas fa-arrow-right" aria-hidden="true" style="font-size:0.62rem"></i></a>'
+            : '';
+        return (
+            '<div class="notif-item' + (isUnread ? ' unread' : '') +
+                (n.priority === 'urgente' ? ' notif-priority-urgente' : '') + '"' +
+                ' role="button" tabindex="0"' +
+                ' data-notif-id="' + _notifEscAttr(String(n.id)) + '"' +
+                ' aria-label="' + _notifEscAttr(n.title) + '. ' + _notifEscAttr(n.body) + '">' +
+                '<span class="notif-icon" style="--notif-color:' + meta.color + '" aria-hidden="true">' +
+                    '<i class="fas ' + icon + '"></i>' +
+                '</span>' +
+                '<div class="notif-content">' +
+                    '<div class="notif-title-row">' +
+                        '<span class="notif-title">' + _notifEsc(n.title) + '</span>' +
+                        (n.priority !== 'normal'
+                            ? '<span class="notif-priority-badge" style="--prio-color:' + prio.color + '">' + _notifEsc(prio.label) + '</span>'
+                            : '') +
+                    '</div>' +
+                    '<p class="notif-body">' + _notifEsc(n.body) + '</p>' +
+                    '<div class="notif-meta-row">' +
+                        '<span class="notif-time"><i class="fas fa-clock" aria-hidden="true"></i> ' + _notifEsc(notifTimeAgo(n.created_at)) + '</span>' +
+                        link +
+                    '</div>' +
+                '</div>' +
+                (isUnread ? '<span class="notif-unread-dot" aria-hidden="true"></span>' : '') +
+            '</div>'
+        );
+    }).join('');
+
+    // Delegación de eventos: click/Enter/Espacio marca como leída.
+    // Se re-instala en cada render (los nodos son nuevos).
+    body.querySelectorAll('.notif-item').forEach(function (item) {
+        const markAndMaybeOpen = function (evt) {
+            // Si el click fue en el enlace "Ver más", dejar que navegue
+            // pero igual marcar como leída.
+            markNotificationRead(item.dataset.notifId);
+        };
+        item.addEventListener('click', markAndMaybeOpen);
+        item.addEventListener('keydown', function (evt) {
+            if (evt.key === 'Enter' || evt.key === ' ') {
+                evt.preventDefault();
+                markNotificationRead(item.dataset.notifId);
+            }
+        });
+    });
+
+    // Botón "Marcar todas como leídas": visible solo si hay no leídas.
+    const markAllBtn = document.getElementById('notifMarkAllBtn');
+    if (markAllBtn) {
+        markAllBtn.style.display = notificationsUnreadCount > 0 ? 'inline-flex' : 'none';
+    }
+    // Contador del header del panel
+    const countEl = document.getElementById('notifPanelCount');
+    if (countEl) {
+        countEl.textContent = globalNotifications.length
+            ? globalNotifications.length + (globalNotifications.length === 1 ? ' novedad' : ' novedades')
+            : '';
+    }
+}
+
+/* ═════════════════════════════════
+   MARCAR COMO LEÍDA
+   ═════════════════════════════════ */
+function markNotificationRead(id) {
+    if (!id) return;
+    const read = getReadNotificationIds();
+    if (read.has(String(id))) return; // ya estaba leída
+    read.add(String(id));
+    saveReadNotificationIds(read);
+    pushNotificationReadToServer(String(id));
+
+    // Re-pintar solo el ítem afectado (sin re-render completo: mantiene
+    // la posición de scroll y las animaciones).
+    const item = document.querySelector('.notif-item[data-notif-id="' + CSS.escape(String(id)) + '"]');
+    if (item) {
+        item.classList.remove('unread');
+        const dot = item.querySelector('.notif-unread-dot');
+        if (dot) dot.remove();
+    }
+    updateNotificationsUnreadCount();
+    // Refrescar visibilidad del botón "Marcar todas"
+    const markAllBtn = document.getElementById('notifMarkAllBtn');
+    if (markAllBtn) markAllBtn.style.display = notificationsUnreadCount > 0 ? 'inline-flex' : 'none';
+}
+
+function markAllNotificationsRead() {
+    if (!globalNotifications.length) return;
+    const read = getReadNotificationIds();
+    globalNotifications.forEach(n => read.add(String(n.id)));
+    saveReadNotificationIds(read);
+
+    // Registrar en servidor en lote (best-effort)
+    if (sb) {
+        const rows = globalNotifications.map(n => ({
+            notification_id: String(n.id),
+            device_id: getNotificationDeviceId()
+        }));
+        sb.from('notification_reads').upsert(rows, { onConflict: 'notification_id,user_id,device_id', ignoreDuplicates: true })
+            .then(() => {})
+            .catch(() => {});
+    }
+    renderNotificationsPanel();
+    updateNotificationsUnreadCount();
+    if (typeof showToast === 'function') showToast('Notificaciones marcadas como leídas');
+}
+
+/* ═════════════════════════════════
+   PANEL: apertura / cierre / accesibilidad
+   ═════════════════════════════════ */
+/* openNotificationsPanel() — muestra el dropdown anclado al botón
+   campana (#novedadesFab). NO marca nada como leído. En móvil (<768px)
+   el CSS lo convierte en bottom-sheet full-width. role="dialog" con
+   aria-modal="false" (popover no bloqueante, mismo criterio que el menú
+   de Novedades); Esc cierra y devuelve el foco al botón. */
+function openNotificationsPanel() {
+    // Cerrar el popover de Novedades si estaba abierto (una cosa a la vez;
+    // closeNovedades es idempotente y viene de novedades-seccion.js).
+    if (typeof closeNovedades === 'function') { try { closeNovedades(); } catch (e) {} }
+
+    let panel = document.getElementById('notifPanel');
+    if (!panel) { createNotificationsPanelDOM(); panel = document.getElementById('notifPanel'); }
+    if (!panel) return;
+
+    _npanel.lastFocused = document.activeElement;
+    _npanel.open = true;
+    panel.classList.add('open');
+    panel.setAttribute('aria-hidden', 'false');
+    var fab = document.getElementById('novedadesFab');
+    if (fab) fab.setAttribute('aria-expanded', 'true');
+
+    // Render con lo que tengamos (cache o datos frescos) y refrescar
+    // en background por si el admin acaba de publicar algo.
+    renderNotificationsPanel();
+    loadNotificationsFromSupabase();
+
+    // Focus inicial (deja correr la animación); focus trap solo en móvil
+    // (bottom-sheet): en desktop es un popover no modal como Novedades.
+    setTimeout(function () {
+        if (!_npanel.open) return;
+        const first = panel.querySelector('.notif-item, .notif-empty, #notifMarkAllBtn');
+        if (first && first.focus) first.focus();
+    }, 60);
+
+    document.addEventListener('keydown', _notifPanelOnKey, true);
+}
+
+function closeNotificationsPanel() {
+    if (!_npanel.open) return;
+    _npanel.open = false;
+    const panel = document.getElementById('notifPanel');
+    if (panel) {
+        panel.classList.remove('open');
+        panel.setAttribute('aria-hidden', 'true');
+    }
+    var fab = document.getElementById('novedadesFab');
+    if (fab) fab.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('keydown', _notifPanelOnKey, true);
+    if (_npanel.lastFocused && typeof _npanel.lastFocused.focus === 'function') {
+        _npanel.lastFocused.focus();
+    }
+}
+
+function toggleNotificationsPanel(force) {
+    const want = (typeof force === 'boolean') ? force : !_npanel.open;
+    if (want) openNotificationsPanel(); else closeNotificationsPanel();
+}
+
+/* Teclado global mientras el panel está abierto: Esc cierra, Tab queda
+   atrapado en móvil (bottom-sheet); en desktop el Tab sale y el cierre
+   por click-fuera cubre el resto. */
+function _notifPanelOnKey(e) {
+    if (!_npanel.open) return;
+    const panel = document.getElementById('notifPanel');
+    if (!panel) return;
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        closeNotificationsPanel();
+        return;
+    }
+    if (e.key === 'Tab' && window.innerWidth <= 768) {
+        const fs = panel.querySelectorAll('.notif-item, a, button');
+        if (!fs.length) return;
+        const first = fs[0], last = fs[fs.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus();
+        }
+    }
+}
+
+/* Cierre por click fuera (pointerdown en captura, mismo patrón que
+   novedades-seccion.js) — se instala una sola vez. */
+function _installNotifOutsideClose() {
+    document.addEventListener('pointerdown', function (e) {
+        if (!_npanel.open) return;
+        var t = e.target;
+        if (t && t.closest && t.closest('#notifPanel, #novedadesFab')) return;
+        closeNotificationsPanel();
+    }, true);
+}
+
+/* Crea el DOM del panel una sola vez (body del documento, como el
+   popover de Novedades). */
+function createNotificationsPanelDOM() {
+    if (document.getElementById('notifPanel')) return;
+
+    const panel = document.createElement('div');
+    panel.id = 'notifPanel';
+    panel.className = 'notif-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Notificaciones');
+    panel.setAttribute('aria-hidden', 'true');
+    panel.innerHTML =
+        '<div class="notif-head">' +
+            '<div>' +
+                '<p class="notif-panel-title">Notificaciones</p>' +
+                '<p class="notif-panel-sub" id="notifPanelCount"></p>' +
+            '</div>' +
+            '<button type="button" class="notif-close" aria-label="Cerrar notificaciones">' +
+                '<i class="fas fa-xmark" aria-hidden="true"></i>' +
+            '</button>' +
+        '</div>' +
+        '<div class="notif-actions">' +
+            '<button type="button" class="notif-markall" id="notifMarkAllBtn" style="display:none">' +
+                '<i class="fas fa-check-double" aria-hidden="true"></i> Marcar todas como leídas' +
+            '</button>' +
+        '</div>' +
+        '<div class="notif-list" id="notifPanelBody" aria-live="polite"></div>';
+
+    document.body.appendChild(panel);
+
+    panel.querySelector('.notif-close').addEventListener('click', closeNotificationsPanel);
+    panel.querySelector('#notifMarkAllBtn').addEventListener('click', markAllNotificationsRead);
+}
+
+/* ═════════════════════════════════
+   ESTILOS (inyectados una sola vez)
+   ═════════════════════════════════ */
+// FIX notif: antes era un IIFE con nombre — el nombre NO existe fuera de la
+// expresión, y el DOMContentLoaded de abajo llamaba injectNotificationStyles()
+// → ReferenceError tragado por el catch → el flujo entero (cache, fetch,
+// realtime, polling, badge, hook de la sección) nunca arrancaba. Ahora es
+// función real y se llama desde el init (y de forma idempotente).
+function injectNotificationStyles() {
+    if (document.getElementById('sabormap-notification-styles')) return;
+    var style = document.createElement('style');
+    style.id = 'sabormap-notification-styles';
+    style.textContent = `
+        /* Contenedor del panel: anclado al FAB de Novedades (mismo
+           anclaje que .novedades-menu: bottom por encima del botón). */
+        .notif-panel {
+            position: fixed;
+            right: 24px;
+            bottom: 138px;               /* fallback; visualmente queda sobre el FAB */
+            z-index: 9003;                /* un punto por encima de .novedades-menu (9002) */
+            width: 360px;
+            max-width: calc(100vw - 24px);
+            display: none;
+            flex-direction: column;
+            background: color-mix(in srgb, var(--card, #171d35) 96%, transparent);
+            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--border, #2a2f4a);
+            border-radius: 18px;
+            box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+            font-family: inherit;
+            transform-origin: bottom right;
+        }
+        [data-theme="light"] .notif-panel {
+            box-shadow: 0 24px 60px rgba(15,23,42,0.18), 0 4px 16px rgba(15,23,42,0.08);
+        }
+        .notif-panel.open {
+            display: flex;
+            animation: notifPopIn 220ms cubic-bezier(0.22,1,0.36,1) both;
+        }
+        @keyframes notifPopIn {
+            from { opacity: 0; transform: translateY(10px) scale(0.94); }
+            to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        /* Header */
+        .notif-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 16px 16px 8px;
+        }
+        .notif-panel-title {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: 800;
+            color: var(--cream, #f1f5f9);
+            letter-spacing: -0.01em;
+        }
+        .notif-panel-sub {
+            margin: 2px 0 0;
+            font-size: 0.72rem;
+            color: var(--muted, #94a3b8);
+        }
+        .notif-close {
+            flex: 0 0 32px;
+            width: 32px;
+            height: 32px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--muted, #94a3b8);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+            transition: all 0.2s ease;
+        }
+        .notif-close:hover {
+            background: var(--card-2, var(--card-hover, #1e254a));
+            border-color: var(--border, #2a2f4a);
+            color: var(--cream, #f1f5f9);
+        }
+        .notif-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+        /* Acciones (Marcar todas) */
+        .notif-actions { padding: 0 8px 4px; }
+        .notif-markall {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 7px 10px;
+            border: none;
+            border-radius: 10px;
+            background: transparent;
+            color: var(--muted, #94a3b8);
+            font-family: inherit;
+            font-size: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: color 0.18s ease, background 0.18s ease;
+        }
+        .notif-markall:hover, .notif-markall:focus-visible {
+            color: var(--accent, #8b5cf6);
+            background: var(--card-2, var(--card-hover, #1e254a));
+        }
+        .notif-markall:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+        /* Lista */
+        .notif-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 4px 8px 10px;
+            max-height: min(52vh, 460px);
+            overflow-y: auto;
+        }
+
+        /* Ítem de notificación */
+        .notif-item {
+            --notif-color: var(--accent, #8b5cf6);
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            width: 100%;
+            padding: 11px 10px;
+            border: none;
+            border-left: 3px solid transparent;
+            border-radius: 12px;
+            background: transparent;
+            color: inherit;
+            font-family: inherit;
+            text-align: left;
+            cursor: pointer;
+            transition: background 0.18s ease, border-color 0.18s ease, opacity 0.2s ease;
+            position: relative;
+        }
+        .notif-item:hover, .notif-item:focus-visible {
+            background: var(--card-2, var(--card-hover, #1e254a));
+            border-left-color: var(--notif-color);
+        }
+        .notif-item:focus-visible {
+            outline: 2px solid var(--accent, #8b5cf6);
+            outline-offset: -2px;
+        }
+        /* Urgente: borde rojo completo */
+        .notif-item.notif-priority-urgente {
+            border: 1px solid rgba(239, 68, 68, 0.55);
+            border-left: 3px solid #ef4444;
+            background: rgba(239, 68, 68, 0.05);
+        }
+        .notif-item.notif-priority-urgente:hover,
+        .notif-item.notif-priority-urgente:focus-visible {
+            background: rgba(239, 68, 68, 0.1);
+        }
+        /* Leída: opacidad reducida, sin punto azul */
+        .notif-item:not(.unread) { opacity: 0.55; }
+
+        /* Icono circular por tipo (color entra por --notif-color) */
+        .notif-icon {
+            flex: 0 0 40px;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+            color: var(--notif-color);
+            background: color-mix(in srgb, var(--notif-color) 15%, transparent);
+            border: 1px solid color-mix(in srgb, var(--notif-color) 30%, transparent);
+        }
+
+        .notif-content { flex: 1; min-width: 0; }
+        .notif-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .notif-title {
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: var(--cream, #f1f5f9);
+            line-height: 1.3;
+        }
+        .notif-priority-badge {
+            --prio-color: var(--amber, #f59e0b);
+            flex: 0 0 auto;
+            padding: 1px 8px;
+            border-radius: 999px;
+            font-size: 0.62rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--prio-color);
+            background: color-mix(in srgb, var(--prio-color) 14%, transparent);
+            border: 1px solid color-mix(in srgb, var(--prio-color) 35%, transparent);
+        }
+        .notif-body {
+            margin: 3px 0 0;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            color: var(--muted, #94a3b8);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .notif-meta-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-top: 5px;
+        }
+        .notif-time {
+            font-size: 0.68rem;
+            color: var(--muted, #94a3b8);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .notif-link {
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: var(--accent, #8b5cf6);
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .notif-link:hover, .notif-link:focus-visible { text-decoration: underline; outline: none; }
+        .notif-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+        /* Punto azul de no leída */
+        .notif-unread-dot {
+            flex: 0 0 8px;
+            width: 8px;
+            height: 8px;
+            margin-top: 6px;
+            border-radius: 50%;
+            background: #3b82f6;
+            box-shadow: 0 0 6px rgba(59, 130, 246, 0.6);
+        }
+
+        /* Estado vacío */
+        .notif-empty {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            padding: 28px 12px;
+            color: var(--muted, #94a3b8);
+            font-size: 0.85rem;
+            text-align: center;
+        }
+        .notif-empty i { font-size: 1.6rem; opacity: 0.6; }
+        .notif-empty p { margin: 0; }
+
+        /* Skeleton shimmer */
+        .notif-skeleton {
+            height: 58px;
+            border-radius: 12px;
+            margin: 4px 8px;
+            background: linear-gradient(90deg,
+                var(--card-2, var(--card-hover, #1e254a)) 25%,
+                color-mix(in srgb, var(--card-2, #1e254a) 55%, var(--border, #2a2f4a)) 50%,
+                var(--card-2, var(--card-hover, #1e254a)) 75%);
+            background-size: 200% 100%;
+            animation: notifShimmer 1.3s ease-in-out infinite;
+        }
+        .notif-skeleton.short { height: 34px; width: 65%; }
+        @keyframes notifShimmer {
+            from { background-position: 200% 0; }
+            to   { background-position: -200% 0; }
+        }
+
+        /* aria-live discreto para el contador (visualmente oculto) */
+        .notif-sr-only {
+            position: absolute;
+            width: 1px; height: 1px;
+            padding: 0; margin: -1px;
+            overflow: hidden;
+            clip: rect(0 0 0 0);
+            white-space: nowrap; border: 0;
+        }
+
+        /* ── Móvil (≤768px): bottom-sheet full-width ── */
+        @media (max-width: 768px) {
+            .notif-panel {
+                left: 0;
+                right: 0;
+                bottom: 0;
+                width: 100%;
+                max-width: 100%;
+                border-radius: 20px 20px 0 0;
+                max-height: 78vh;
+                transform-origin: bottom center;
+            }
+            .notif-panel.open { animation: notifSheetIn 260ms cubic-bezier(0.22,1,0.36,1) both; }
+            @keyframes notifSheetIn {
+                from { opacity: 0; transform: translateY(40px); }
+                to   { opacity: 1; transform: translateY(0); }
+            }
+            .notif-list { max-height: 60vh; }
+            .notif-icon { flex-basis: 44px; width: 44px; height: 44px; }
+            .notif-item { padding: 13px 12px; }
+        }
+
+        /* Sin animaciones si el usuario lo pide */
+        @media (prefers-reduced-motion: reduce) {
+            .notif-panel, .notif-item, .notif-skeleton {
+                animation: none !important;
+                transition: none !important;
+            }
+        }
+    `;
+    document.head.appendChild(style);
+} // FIX notif: cierre del IIFE → función (ver nota arriba)
+
+/* ═════════════════════════════════
+   REALTIME + POLLING
+   ═════════════════════════════════ */
+/* [v2.0.31/RT] Suscripción realtime: si la tabla está publicada en
+   supabase_realtime, cualquier INSERT/UPDATE/DELETE del admin refresca
+   la lista al instante. OJO: con RLS habilitado, el canal anon solo
+   recibe cambios de filas visibles (p. ej. un UPDATE que pasa a
+   is_active=false NO llega) — por eso el polling de respaldo sigue
+   activo siempre. Errores del canal se ignoran en silencio. */
+function subscribeNotificationsRealtime() {
+    if (!sb || !sb.channel || notificationsRealtimeOn) return;
+    try {
+        const ch = sb.channel('notifications-live')
+            .on('postgres_changes',
+                { event: '*', schema: 'public', table: 'notifications' },
+                function () {
+                    console.info('[notif] Realtime: cambio en notifications, refrescando…');
+                    loadNotificationsFromSupabase();
+                })
+            .subscribe(function (status) {
+                if (status === 'SUBSCRIBED') {
+                    notificationsRealtimeOn = true;
+                    console.info('[notif] Realtime suscrito (notifications-live)');
+                } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                    // Realtime no habilitado en la tabla: degradar a polling.
+                    console.info('[notif] Realtime no disponible (' + status + ') — usando polling');
+                    try { sb.removeChannel(ch); } catch (e) {}
+                }
+            });
+    } catch (e) {
+        console.warn('[notif] No se pudo suscribir a Realtime:', e);
+    }
+}
+
+/* Polling de respaldo: cada 5 min si la pestaña está visible. El
+   visibilitychange ya refresca al volver tras >5 min oculta; el
+   interval cubre la pestaña abierta y visible todo el tiempo. */
+function startNotificationsPolling() {
+    if (_npanel.pollTimer) clearInterval(_npanel.pollTimer);
+    _npanel.pollTimer = setInterval(function () {
+        if (document.hidden) return;
+        loadNotificationsFromSupabase();
+    }, NOTIFICATIONS_POLL_MS);
+}
+
+/* ═════════════════════════════════
+   INTEGRACIÓN CON NOVEDADES-SECCION.JS
+   ═════════════════════════════════ */
+/* Intercepta onNovedadesSectionClick para reaccionar SOLO a la sección
+   'notificaciones' y delegar el resto al placeholder original. Se
+   instala tras el DOMContentLoaded de novedades-seccion.js (este bloque
+   se pega DESPUÉS, así que sobrescribimos la referencia en window con
+   un wrapper que llama al original si no es nuestra sección). */
+// FIX notif: idempotente + captura TARDÍA del original. Antes, si el hook se
+// instalaba antes de que el bloque de novedades registrara
+// window.onNovedadesSectionClick, capturaba null y el wrapper moría; si se
+// instalaba dos veces, encadenaba wrappers infinitamente. Ahora se marca
+// instalado y el original se resuelve EN cada click (por si llegó tarde).
+var _notifHookInstalled = false;
+function installNovedadesNotificationsHook() {
+    if (_notifHookInstalled) return;
+    _notifHookInstalled = true;
+    const original = (typeof window.onNovedadesSectionClick === 'function')
+        ? window.onNovedadesSectionClick : null;
+    window.onNovedadesSectionClick = function (section) {
+        if (section === 'notificaciones') {
+            if (typeof closeNovedades === 'function') { try { closeNovedades(); } catch (e) {} }
+            openNotificationsPanel();
+            return;
+        }
+        const orig = (typeof window._novedadesSectionClickOriginal === 'function')
+            ? window._novedadesSectionClickOriginal
+            : original;
+        if (orig) return orig(section);
+        if (typeof showToast === 'function') showToast('Próximamente');
+    };
+    window._novedadesSectionClickOriginal = original;
+}
+
+/* ═════════════════════════════════
+   ARRANQUE
+   ═════════════════════════════════ */
+// FIX notif: espera a que 'sb' exista ANTES de pintar (si el CDN tarda, el
+// fetch de notificaciones corría con sb=null y solo quedaba el cache). sb se
+// crea en scope global al inicio de app.js; este reintento cubre el caso
+// raro de SDK aún cargando. Máx ~10 s, luego arranca igual (cache-first).
+function _initGlobalNotifications() {
+    try {
+        injectNotificationStyles();
+
+        // Cache-first: pintar badge y lista con lo conocido ANTES del fetch.
+        globalNotifications = loadCachedNotifications();
+        if (globalNotifications.length) {
+            notificationsLoaded = true;
+            updateNotificationsUnreadCount();
+            console.info('[notif] ' + globalNotifications.length + ' notificaciones cargadas desde cache local');
+        } else {
+            // Sin cache: ocultar el badge hardcodeado de diseño (3) hasta
+            // tener datos reales.
+            if (typeof setNovedadesBadge === 'function') setNovedadesBadge(0);
+        }
+
+        // Región aria-live para el contador (sr-only).
+        const live = document.createElement('span');
+        live.id = 'notifAriaLive';
+        live.className = 'notif-sr-only';
+        live.setAttribute('aria-live', 'polite');
+        live.setAttribute('aria-atomic', 'true');
+        document.body.appendChild(live);
+
+        // Fetch en vivo (no bloquea; al terminar actualiza badge y panel).
+        loadNotificationsFromSupabase();
+
+        // Realtime si está disponible + polling de respaldo.
+        subscribeNotificationsRealtime();
+        startNotificationsPolling();
+
+        // Cierre por click fuera (instalado una vez).
+        _installNotifOutsideClose();
+
+        // Hook en el menú de Novedades (si cargó). Reintento: si novedades
+        // aún no creó el menú, un observer lo instala cuando aparezca.
+        installNovedadesNotificationsHook();
+    } catch (e) {
+        console.warn('[notif] init notificaciones:', e);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    if (typeof sb !== 'undefined' && sb) { _initGlobalNotifications(); return; }
+    var tries = 0;
+    var t = setInterval(function () {
+        tries++;
+        if (typeof sb !== 'undefined' && sb || tries > 20) {
+            clearInterval(t);
+            _initGlobalNotifications();
+        }
+    }, 500);
+});
+
+/* Refresco al volver a la pestaña tras >5 min (mismo criterio que
+   places: _lastVisibleTS). */
+document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { _npanel.visibleTS = Date.now(); return; }
+    if (Date.now() - _npanel.visibleTS > 5 * 60 * 1000) {
+        loadNotificationsFromSupabase();
+    }
+});
+
+/* FIX notif: listener 'storage' para NOTIFICATIONS_CACHE_KEY (mismo patrón
+   que el de sabormap_published_places_cache). Cuando el dashboard guarda/
+   invalida notificaciones en OTRA pestaña del mismo origen, el evento
+   dispara aquí y la home refresca al instante: sin esto, la invalidación
+   del dashboard solo se veía al recargar la home. Payload "invalidated"
+   (savedAt=0) → fetch fresco; payload normal → adopta los datos y repinta. */
+window.addEventListener('storage', function (e) {
+    if (e.key !== NOTIFICATIONS_CACHE_KEY || !e.newValue) return;
+    try {
+        const parsed = JSON.parse(e.newValue);
+        if (parsed && parsed.invalidated) {
+            loadNotificationsFromSupabase();
+            return;
+        }
+        if (parsed && Array.isArray(parsed.notifications)) {
+            globalNotifications = parsed.notifications;
+            notificationsLoaded = true;
+            updateNotificationsUnreadCount();
+            if (_npanel.open) renderNotificationsPanel();
+        }
+    } catch (err) {
+        console.warn('[notif] storage event con payload corrupto:', err);
+    }
+});
+
+/* API pública (mismo patrón que window.openNovedades). */
+window.openNotificationsPanel = openNotificationsPanel;
+window.closeNotificationsPanel = closeNotificationsPanel;
+window.toggleNotificationsPanel = toggleNotificationsPanel;
+window.markAllNotificationsRead = markAllNotificationsRead;
+window.loadNotificationsFromSupabase = loadNotificationsFromSupabase;
+
+/* ═════════════════════════════ FIN NOTIFICACIONES GLOBALES ═════════════════════════════════ */
