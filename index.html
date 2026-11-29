@@ -408,7 +408,7 @@
             transition: transform 0.5s cubic-bezier(0.22,1,0.36,1);
             display: flex; flex-direction: column;
             box-shadow: -20px 0 80px rgba(0,0,0,0.2);
-/* Mobile FIX: without this, the .menu-sub-modal (absolute inset:0) thatinset:0) que
+            /* FIX móvil: sin esto, el .menu-sub-modal (absolute inset:0) que
                vive dentro del drawer cerrado (translateX(100%)) queda fuera
                del viewport y expande el scrollWidth del documento al doble
                (750px con viewport 375) → la home se desplaza lateralmente en
@@ -1286,7 +1286,14 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
 
     <button type="button" onclick="wspMenu()" class="whatsapp-float linklike" aria-label="Chatear por WhatsApp para publicar tu local" title="Añade tu local a Sabormap" style="border:none;">
         <i class="fab fa-whatsapp"></i>
-        <span class="wa-tooltip" role="tooltip">¡Hola Sabormap! 
+        <!-- ★ FIX v2.0.36: este <span> JAMÁS se cerraba → el parser HTML
+             re-anidaba el bloque de modales (drawer + overlay + sub-modal de
+             carta) dentro del span abierto y se rompía el posicionamiento:
+             .menu-sub-modal (absolute inset:0) se posicionaba contra el
+             VIEWPORT completo en vez de contra el drawer → al abrir un local
+             o la ruleta la pantalla quedaba tapada/blanca. -->
+        <span class="wa-tooltip" role="tooltip">¡Hola Sabormap! Escríbenos para publicar tu local</span>
+    </button>
 
     <!-- ═══════════════════════════════════════════════════
          NUEVO MODAL — Drawer lateral + overlay
@@ -1500,4 +1507,3 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
     </script>
 </body>
 </html>
-
