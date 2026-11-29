@@ -408,6 +408,13 @@
             transition: transform 0.5s cubic-bezier(0.22,1,0.36,1);
             display: flex; flex-direction: column;
             box-shadow: -20px 0 80px rgba(0,0,0,0.2);
+/* Mobile FIX: without this, the .menu-sub-modal (absolute inset:0) thatinset:0) que
+               vive dentro del drawer cerrado (translateX(100%)) queda fuera
+               del viewport y expande el scrollWidth del documento al doble
+               (750px con viewport 375) → la home se desplaza lateralmente en
+               el celular y los FABs (Novedades/ruleta/#scrollBtns) parecen
+               corridos a la derecha. Recortarlo aquí los mantiene en su sitio. */
+            overflow: hidden;
         }
         [data-theme="dark"] .modal-drawer { box-shadow: -20px 0 80px rgba(0,0,0,0.6); }
         .modal-drawer.open { transform: translateX(0); }
@@ -682,11 +689,17 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
         .menu-sub-modal {
             position: absolute; inset: 0; z-index: 30;
             background: var(--surface);
+            /* FIX móvil: display:none por defecto. Antes vivía siempre en layout
+               con transform:translateX(100%) DENTRO del drawer cerrado (que también
+               está fuera de pantalla) → expandía el scrollWidth del documento al doble
+               del viewport → la home se desplazaba lateralmente en el celular y los
+               FABs (Novedades/ruleta/botones de scroll) quedaban corridos a la
+               derecha. visibility/transform NO sacan del layout; display:none sí. */
+            display: none;
             transform: translateX(100%);
             transition: transform 0.4s cubic-bezier(0.22,1,0.36,1);
-            display: flex; flex-direction: column;
         }
-        .menu-sub-modal.open { transform: translateX(0); }
+        .menu-sub-modal.open { display: flex; flex-direction: column; transform: translateX(0); }
 
         /* Share button en drawer */
         .drawer-share-btn {
@@ -862,8 +875,11 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
 
         /* Mobile menu */
         .hamburger { display: none; background: none; border: none; color: var(--cream); font-size: 1.2rem; cursor: pointer; }
-        .mobile-menu { position: fixed; inset: 0; z-index: 60; background: var(--surface); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; transform: translateX(100%); transition: transform 0.4s cubic-bezier(0.22,1,0.36,1); }
-        .mobile-menu.open { transform: translateX(0); }
+        .mobile-menu { position: fixed; inset: 0; z-index: 60; background: var(--surface); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 24px; transform: translateX(100%); transition: transform 0.4s cubic-bezier(0.22,1,0.36,1); }
+        /* FIX móvil: .open cambia display→flex. Antes el menú cerrado vivía en
+           layout con translateX(100%) → expandía el scrollWidth del documento y
+           la home se desplazaba lateralmente en el celular (FABs corridos). */
+        .mobile-menu.open { display: flex; transform: translateX(0); }
         .mobile-menu a { color: var(--cream); text-decoration: none; font-size: 1.3rem; font-weight: 600; }
         .mobile-menu-close { position: absolute; top: 20px; right: 20px; background: none; border: none; color: var(--cream); font-size: 1.5rem; cursor: pointer; }
 
