@@ -344,7 +344,12 @@ function isPlaceOpenNow(p, now) {
     for (const slot of schedule) {
         if (!slot.days.includes(day)) continue;
         if (slot.close <= slot.open) {       // franja que cruza medianoche
-            if (minutes >= slot.open || minutes < slot.close) return true;
+            // [FIX v2.0.38/B-15] close===0 (medianoche exacta): `minutes < 0`
+            //   nunca era true → el local "12:00pm-00:00am" figuraba CERRADO
+            //   entre las 23:00 y las 00:00. Con close===0 solo vale la parte
+            //   `minutes >= open` (abierto hasta las 24:00 de hoy).
+            if (slot.close === 0 ? minutes >= slot.open
+                                 : (minutes >= slot.open || minutes < slot.close)) return true;
         } else {
             if (minutes >= slot.open && minutes < slot.close) return true;
         }
@@ -353,6 +358,7 @@ function isPlaceOpenNow(p, now) {
     const prevDay = (day + 6) % 7;
     for (const slot of schedule) {
         if (!slot.days.includes(prevDay)) continue;
+        if (slot.close === 0) continue;      // [FIX v2.0.38/B-15] ya pasó (es hoy)
         if (slot.close <= slot.open && minutes < slot.close) return true;
     }
     return false;
@@ -391,10 +397,25 @@ function getPlaceStatus(p, now) {
             return { open: true, label: 'Cierra a las ' + formatMinutes(close) };
         }
     }
+    /* [FIX v2.0.38/B-15] close === 0 (cierra a las 00:00 = medianoche exacta):
+       con close <= open la condición `minutes < close` (minutes < 0) nunca da
+       true, y a las 23:30 de un local "12:00pm-00:00am" el código caía abajo
+       a "próxima apertura" y anunciaba "Abre hoy a las 12:00" estando ABIERTO.
+       La medianoche de cierre pertenece a la madrugada del día SIGUIENTE:
+       la tratamos aquí como 1440 (24:00 del día actual) para el día que abre
+       la franja, y además la aceptamos como cierre tardío del día anterior. */
+    for (const slot of schedule) {
+        if (!slot.days.includes(day)) continue;
+        if (slot.close === 0 && minutes >= slot.open) {
+            // abierto hasta las 24:00 de HOY (medianoche que aún no llega)
+            return { open: true, label: 'Cierra a las 00:00' };
+        }
+    }
     // ¿Está en el cierre tardío del día anterior?
     const prevDay = (day + 6) % 7;
     for (const slot of schedule) {
         if (!slot.days.includes(prevDay)) continue;
+        if (slot.close === 0) continue; // 00:00 del día anterior ya pasó (es hoy)
         if (slot.close <= slot.open && minutes < slot.close) {
             return { open: true, label: 'Cierra a las ' + formatMinutes(slot.close) };
         }
@@ -445,8 +466,16 @@ function updateOpenBadgeInPlace(badge, p) {
         badge.classList.add(cls);
     }
     const pulse = badge.querySelector('.pulse');
+    /* [FIX v2.0.38/B-25] El texto principal iba como textNode pegado al
+       .badge-sub ("Abierto· Cierra…"): el gap del flex no aplica entre un
+       text node y un elemento en algunos navegadores móviles (Safari iOS
+       colapsa el whitespace del template). Un <span> dedicado garantiza el
+       espaciado y evita que el short-circuit compare texto mal formado. */
     Array.from(badge.childNodes).forEach(n => { if (n !== pulse) n.remove(); });
-    badge.appendChild(document.createTextNode(st.open ? 'Abierto' : 'Cerrado'));
+    const main = document.createElement('span');
+    main.className = 'badge-main';
+    main.textContent = st.open ? 'Abierto' : 'Cerrado';
+    badge.appendChild(main);
     if (st.label) {
         const sub = document.createElement('span');
         sub.className = 'badge-sub';
@@ -1111,6 +1140,9 @@ function refreshStaticPlacesFromCache() {
     const added = loadCachedPlacesIntoStatic();
 
     if (removed > 0 || added > 0) {
+        // [FIX v2.0.38/B-17] los objetos de places cambiaron → el índice de
+        //   búsqueda debe recalcularse (ver invalidateSearchIndex).
+        invalidateSearchIndex();
         if (typeof populateBarrios === 'function') populateBarrios();
         if (typeof renderPlaces === 'function') renderPlaces();
         if (typeof updateStatNumbers === 'function') updateStatNumbers();
@@ -1173,6 +1205,8 @@ async function loadPlacesFromSupabase() {
             // re-renderizaba la grilla y "reseteaba" el scroll aunque no hubiera
             // cambios (además de relanzar animaciones de tarjetas visibles).
             if (added > 0) {
+                // [FIX v2.0.38/B-17] índice de búsqueda fresco tras cambios
+                invalidateSearchIndex();
                 if (typeof populateBarrios === 'function') populateBarrios();
                 if (typeof renderPlaces  === 'function') renderPlaces();
                 // ★ FIX [v2.0.7]: NO volver a llamar animateStats() aquí. Antes, esta
@@ -1341,7 +1375,13 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) { _lastVisibleTS = Date.now(); return; }
         refreshOpenBadgesNow();
-        if (Date.now() - _lastVisibleTS > 5 * 60 * 1000) loadPlacesFromSupabase();
+        /* [FIX v2.0.38/B-28] Solo re-fetch si hay conexión: offline el
+           loadPlacesFromSupabase gastaba 3 intentos con backoff (300+900+2700ms)
+           por CADA vuelta a la pestaña, con toast de error incluido aunque el
+           usuario estuviera offline a propósito (modo avión). */
+        if (Date.now() - _lastVisibleTS > 5 * 60 * 1000 && navigator.onLine) {
+            loadPlacesFromSupabase();
+        }
     });
 });
 
@@ -1378,9 +1418,21 @@ function toggleCollection(id) {
         c.setAttribute('aria-pressed', 'false');
     });
     const card = document.getElementById('col-' + id);
+    /* [FIX v2.0.38/B-20] Si las colecciones se recargaron desde Supabase (o el
+       id llegó por deep-link a una colección eliminada), `card`/`col` son null:
+       el acceso directo a card.classList tiraba TypeError y el filtro quedaba
+       activado sin UI. Con el guard, se limpia el estado y no se rompe nada. */
+    const col = collections.find(c => c.id === id);
+    if (!card || !col) {
+        activeCollection = null;
+        const bar = document.getElementById('activeCollectionBar');
+        if (bar) bar.classList.remove('show');
+        applyFilters();
+        showToast('Esa colección ya no está disponible');
+        return;
+    }
     card.classList.add('active');
     card.setAttribute('aria-pressed', 'true');
-    const col = collections.find(c => c.id === id);
     document.getElementById('activeCollectionBar').classList.add('show');
     document.getElementById('activeCollectionName').textContent = col.title;
     applyFilters();
@@ -1451,6 +1503,25 @@ function buildSearchBlob(p) {
     searchIndex.set(p, blob);
     return blob;
 }
+/* [FIX v2.0.38/B-17] El índice de búsqueda era stale tras refrescar places:
+   refreshStaticPlacesFromCache() reemplaza los objetos _fromDb por versiones
+   NUEVAS (mismo id, otro objeto) y loadPlacesFromSupabase() añade objetos que
+   después mutan (normalización de categorías). El WeakMap solo vive mientras
+   viva el objeto → el blob del objeto nuevo se calcula al vuelo, PERO el de
+   los estáticos que mutaron (category normalizada por normCat) nunca se
+   recalculaba. Este hook de invalidación total es barato (se llama solo en
+   los 2 puntos donde staticPlaces cambia de contenido) y garantiza que la
+   búsqueda siempre corra sobre los datos vigentes. */
+function invalidateSearchIndex() {
+    // WeakMap no es limpiable directamente: las claves viejas se recolectan
+    // solas. Lo que hacemos es marcar una generación y volver a indexar bajo
+    // demanda: simplemente borramos la referencia activa forzando rebuild.
+    // Como el WeakMap no expone clear(), reemplazamos la variable global.
+    // (Las entradas huérfanas se GC-an cuando los objetos viejos mueren.)
+    try {
+        searchIndex = new WeakMap();
+    } catch (e) { /* nunca lanza, pero por si un polyfill raro */ }
+}
 
 /* [P-02/U-10] Paginación incremental: se pintan 60 tarjetas y el resto se
    añade por lotes con un IntersectionObserver (el "contador" de resultados
@@ -1501,6 +1572,7 @@ function renderPlaces() {
     const places = getFilteredPlaces();
     const grid = document.getElementById('placesGrid');
     const noResults = document.getElementById('noResults');
+    if (!grid || !noResults) return; // [FIX v2.0.38/B-21] guard: sin grilla no hay nada que pintar
     document.getElementById('resultCount').textContent = `${places.length} resultado${places.length !== 1 ? 's' : ''}`;
 
     renderedCount = 0;
@@ -1579,6 +1651,10 @@ function populateBarrios() {
 
 function setupSearch() {
     const input = document.getElementById('searchInput');
+    /* [FIX v2.0.38/B-21] null-guard: en páginas sin #searchInput (p. ej. si
+       este app.js se reutiliza en otra HTML) el listener tiraba TypeError y
+       abortaba el resto del DOMContentLoaded (animateStats, FABs, etc.). */
+    if (!input) return;
     let debounce;
     input.addEventListener('input', () => {
         clearTimeout(debounce);
@@ -1682,6 +1758,13 @@ let lastFocusedElement = null;
 function openDrawerUI() {
     const overlay = document.getElementById('modalOverlay');
     const drawer = document.getElementById('modalDrawer');
+    /* [FIX v2.0.38/B-27] null-guards: en un index.html viejo cacheado por el
+       SW (o servido a medias), overlay/drawer pueden faltar un instante; sin
+       el guard, openModal moría aquí y la ficha quedaba en blanco. */
+    if (!overlay || !drawer) {
+        console.warn('[drawer] #modalOverlay/#modalDrawer no encontrados en el DOM');
+        return;
+    }
     /* [FIX foco] Capturar ANTES de tocar inert/aria-hidden del drawer: si el
        drawer se abrió desde un elemento que ya quedó inert (p. ej. abrir la
        ficha desde el mapa con el drawer ya inert), document.activeElement
@@ -1713,9 +1796,12 @@ function openDrawerUI() {
 function closeDrawerUI() {
     const overlay = document.getElementById('modalOverlay');
     const drawer = document.getElementById('modalDrawer');
+    /* [FIX v2.0.38/B-27] mismo null-guard que openDrawerUI. */
+    if (!overlay || !drawer) return;
     overlay.classList.remove('open');
     drawer.classList.remove('open');
-    document.getElementById('menuSubModal').classList.remove('open');
+    const _sub = document.getElementById('menuSubModal');
+    if (_sub) _sub.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
     drawer.setAttribute('inert', '');
     overlay.setAttribute('aria-hidden', 'true');
@@ -1738,8 +1824,11 @@ function closeDrawerUI() {
 //   simple: filtramos por closest y listo).
 document.addEventListener('keydown', (e) => {
     const drawer = document.getElementById('modalDrawer');
-    if (e.key !== 'Tab' || !drawer.classList.contains('open')) return;
-    const subOpen = document.getElementById('menuSubModal').classList.contains('open');
+    const subEl = document.getElementById('menuSubModal');
+    /* [FIX v2.0.38/B-21] null-guards: sin drawer (HTML viejo cacheado) este
+       listener tiraba TypeError en CADA Tab de la página. */
+    if (e.key !== 'Tab' || !drawer || !subEl || !drawer.classList.contains('open')) return;
+    const subOpen = subEl.classList.contains('open');
     const all = drawer.querySelectorAll(
         'button:not([disabled]), a[href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])');
     const focusables = Array.from(all).filter(el => subOpen || !el.closest('#menuSubModal'));
@@ -2108,19 +2197,32 @@ function closeModal() {
     closeDrawerUI();
     const _mdEl = document.getElementById('modalDrawer');
     if (_mdEl && _mdEl._swiperTimer) { clearTimeout(_mdEl._swiperTimer); _mdEl._swiperTimer = null; } // [FIX v2.0.27] Swiper huérfano si cierras antes de los 100ms
-    if (swiperInstance) { swiperInstance.destroy(); swiperInstance = null; }
+    if (swiperInstance) { try { swiperInstance.destroy(); } catch (e) {} swiperInstance = null; }
     currentModalPlace = null;
     // [U-11] Si el modal legal pisó el detalle de un local, se restaura el drawer
     if (legalReturnPlace) {
         const rp = legalReturnPlace;
         legalReturnPlace = null;
-        openModal(String(rp.id));
+        /* [FIX v2.0.38/B-24] Solo restaurar si el local sigue existiendo en
+           staticPlaces (pudo llegar por deep-link a un local de Supabase que
+           ya se borró): openModal con id inexistente salía en silencio y
+           dejaba el drawer "abierto" con el contenido legal aún dentro. */
+        const stillExists = staticPlaces.some(pl => String(pl.id) === String(rp.id));
+        if (stillExists) {
+            openModal(String(rp.id));
+        } else {
+            showToast('No encontramos ese local');
+        }
     }
 }
 
 // [A-09] Escapado de atributos HTML para valores de datos
+// [FIX v2.0.38/B-16] también escapa la comilla simple (&#39;): varios onclick
+//   del binding interpolan valores dentro de '...' (p. ej. toggleFavorite('id'),
+//   openReviewFormInline('id')). Cualquier id/valor con ' rompía el atributo.
 function escAttr(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;')
                     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
@@ -2177,7 +2279,11 @@ function getSectionColorVars(sectionIndex) {
 
 function openMenuSubModal() {
     const p = currentModalPlace;
-    if (!p || !p.menu) return;
+    /* [FIX v2.0.38/B-18] null-guard: si el drawer se cerró (o el modal legal
+       pisó el contenido), currentModalPlace es null y el acceso a p.menu
+       tiraba TypeError. El botón "Ver la carta completa" solo existe con el
+       drawer abierto, pero deep-links/Escape/clicks rápidos pueden colarse. */
+    if (!p || !Array.isArray(p.menu) || !p.menu.length) return;
     /* ★ v2.0.24: Inyectar estilos para platos "Agotados" una sola vez.
        Se inyectan en <head> para que persistan entre aperturas del modal. */
     if (!document.getElementById('sabormap-menu-soldout-styles')) {
@@ -2352,16 +2458,22 @@ function openMenuSubModal() {
 
         if (deliveryEnabledMenu) {
             // Botones activos: enlaces reales <a href>
+            // [FIX v2.0.38/B-14] Se aplicaba safeHref/escAttr/escapeHtmlLight en
+            //   los links del DRAWER pero NO en los del sub-modal de la carta:
+            //   un link con url "javascript:..." era clicable aquí aunque el
+            //   drawer lo hubiera neutralizado, y platform/cssClass/icon sin
+            //   escapar permitían romper el atributo (inyección en atributos).
             html += `<div class="delivery-section">${p.links.map(l => `
-                <a href="${l.url}" target="_blank" rel="noopener noreferrer" class="delivery-link ${l.cssClass}">
-                    <i class="${iconPrefix(l.icon)} ${l.icon}" aria-hidden="true"></i> ${l.platform}
+                <a href="${safeHref(l.url)}" target="_blank" rel="noopener noreferrer" class="delivery-link ${escAttr(l.cssClass)}">
+                    <i class="${iconPrefix(l.icon)} ${escAttr(l.icon)}" aria-hidden="true"></i> ${escapeHtmlLight(l.platform)}
                 </a>
             `).join('')}</div>`;
         } else {
             // [B-01] Beta: botones deshabilitados con aviso
+            // [FIX v2.0.38/B-14] Mismo escapado que en la rama activa.
             html += `<div class="delivery-section">${p.links.map(l => `
-                <span class="delivery-link delivery-off ${l.cssClass}" aria-disabled="true" title="No disponible por ahora">
-                    <i class="${iconPrefix(l.icon)} ${l.icon}" aria-hidden="true"></i> ${l.platform}
+                <span class="delivery-link delivery-off ${escAttr(l.cssClass)}" aria-disabled="true" title="No disponible por ahora">
+                    <i class="${iconPrefix(l.icon)} ${escAttr(l.icon)}" aria-hidden="true"></i> ${escapeHtmlLight(l.platform)}
                 </span>
             `).join('')}</div>
             <div class="delivery-off-note">
@@ -2514,8 +2626,11 @@ function setupMenuCatNavObserver() {
 }
 
 function closeMenuSubModal() {
-    document.getElementById('menuSubModal').classList.remove('open');
-    document.getElementById('menuScrollTopBtn').style.display = 'none';
+    const sub = document.getElementById('menuSubModal');
+    const scrollTopBtn = document.getElementById('menuScrollTopBtn');
+    /* [FIX v2.0.38/B-21] null-guards (HTML viejo cacheado por el SW). */
+    if (sub) sub.classList.remove('open');
+    if (scrollTopBtn) scrollTopBtn.style.display = 'none';
     // ★ [v2.0.8] Limpiar observer y chips al cerrar
     if (_menuCatObserver) { _menuCatObserver.disconnect(); _menuCatObserver = null; }
     // [v2.0.10] Limpiar observer de animación de botones "siguiente"
@@ -2761,12 +2876,20 @@ function animateStats() {
 /* Cerrar drawer con tecla Escape */
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-        if (document.getElementById('menuSubModal').classList.contains('open')) {
+        /* [FIX v2.0.38/B-21] null-guards con optional chaining: si un HTML
+           viejo cacheado por el SW carece de alguno de los nodos, este handler
+           tiraba TypeError y Escape dejaba de cerrar TODO lo demás. */
+        const sub = document.getElementById('menuSubModal');
+        if (sub && sub.classList.contains('open')) {
             closeMenuSubModal();
-        } else if (document.getElementById('modalDrawer').classList.contains('open')) {
-            closeModal();
-        } else if (document.getElementById('mobileMenu').classList.contains('open')) {
-            closeMobileMenu();
+        } else {
+            const dr = document.getElementById('modalDrawer');
+            if (dr && dr.classList.contains('open')) {
+                closeModal();
+            } else {
+                const mm = document.getElementById('mobileMenu');
+                if (mm && mm.classList.contains('open')) closeMobileMenu();
+            }
         }
     }
 });
@@ -3621,9 +3744,15 @@ async function renderReviewsInDrawer(placeId) {
         // [v2.1.2] Bulk-fetch de los display_name de los autores
         const authorMap = await _fetchReviewAuthorNames(reviews);
         foodieReviewsCache.set(pid, { reviews: reviews, authorMap: authorMap });
+        /* [FIX v2.0.38/B-19] Si el usuario cerró el drawer (o abrió OTRO local)
+           mientras llegaba el fetch, no pintar: el #drawerReviewsList del DOM ya
+           no corresponde a este place y las reseñas acabarían en la ficha
+           equivocada (o en nodos huérfanos tras un innerHTML posterior). */
+        if (!currentModalPlace || String(currentModalPlace.id) !== pid) return;
         _paintReviewsInDrawer(reviews, list, countEl, authorMap);
     } catch (e) {
         console.warn('[foodies] renderReviewsInDrawer:', e);
+        if (!currentModalPlace || String(currentModalPlace.id) !== pid) return; // [FIX v2.0.38/B-19]
         list.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;text-align:center;padding:14px 0">No se pudieron cargar las reseñas. Revisa tu conexión.</p>';
         if (countEl) countEl.textContent = '—';
     }
@@ -3689,14 +3818,24 @@ function openReviewFormInline(placeId, placeSource, placeName) {
         return;
     }
     const form = document.getElementById('reviewFormInline');
+    /* [FIX v2.0.38/B-23] null-guard: si el drawer ya no muestra el formulario
+       (cerrado/reemplazado), el acceso a .classList tiraba TypeError. */
     if (!form) return;
     form.classList.add('open');
     // Reset
-    document.getElementById('reviewBodyInput').value = '';
+    const bodyInput = document.getElementById('reviewBodyInput');
+    if (bodyInput) bodyInput.value = ''; // [FIX v2.0.38/B-23] null-guard
     _setReviewStars(0); // [v2.0.28/A-05] clases + aria-pressed
     _reviewFormRating = 0;
     // Scroll al formulario
-    setTimeout(() => form.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+    // [FIX v2.0.38/B-22] Solo si el formulario sigue visible (clase open):
+    //   scrollIntoView sobre un display:none hace scroll del documento entero
+    //   y en móvil arrastraba la página por detrás del drawer.
+    setTimeout(() => {
+        if (form.classList.contains('open')) {
+            try { form.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+        }
+    }, 100);
 }
 window.openReviewFormInline = openReviewFormInline;
 
@@ -3783,7 +3922,8 @@ async function submitReviewInline() {
     const placeId = form.dataset.placeId;
     const placeSource = form.dataset.placeSource;
     const placeName = form.dataset.placeName;
-    const body = (document.getElementById('reviewBodyInput').value || '').trim();
+    const bodyInput = document.getElementById('reviewBodyInput'); // [FIX v2.0.38/B-23] null-guard
+    const body = ((bodyInput && bodyInput.value) || '').trim();
     if (_reviewFormRating < 1) { showToast('Selecciona una puntuación (1-5 estrellas)', true); return; }
     if (body.length > 2000) { showToast('La reseña no puede exceder 2000 caracteres', true); return; }
     if (body.length > 0 && body.length < 10) { showToast('La reseña debe tener al menos 10 caracteres (o déjala vacía)', true); return; }
