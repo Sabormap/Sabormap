@@ -72,6 +72,7 @@
      *  @param {object|null} profile — foodieProfileForHome ({display_name, avatar_url, email...}) */
     function renderPopoverItems(loggedIn, profile) {
         if (!popover) return;
+        syncThemeClass(); // [FIX body.light] mantener la clase al día con el tema real
         const email = (profile && profile.email) || (window.currentFoodie && window.currentFoodie.email) || '';
         const html = loggedIn
             ? _itemsLoggedIn(email)
@@ -217,7 +218,7 @@
         // Quitar listeners globales
         document.removeEventListener('click', handleOutsideClick, true);
         document.removeEventListener('keydown', handleEscKey);
-        window.removeEventListener('scroll', handleScrollClose);
+        unbindScrollClose();
         window.removeEventListener('hashchange', closeAuthMenu);
         window.removeEventListener('popstate', closeAuthMenu);
         // Retorno de foco al trigger
@@ -246,9 +247,61 @@
         }
     }
 
-    /** Scroll → cerrar (solo popover, sin returnFocus para no saltar). */
+    /* [FIX scroll-close] Cada openAuthMenu() añadía OTRO listener de scroll
+       sin quitar los anteriores si closeAuthMenu no corría (p. ej. doble
+       apertura). Los listeners sobrantes quedaban para siempre cerrando el
+       menú al primer scroll. Con este guard se añade solo si no está ya. */
+    var _scrollCloseBound = false;
     function handleScrollClose() {
         if (isOpen) closeAuthMenu({ returnFocus: false });
+    }
+    function bindScrollClose() {
+        if (!_scrollCloseBound) {
+            window.addEventListener('scroll', handleScrollClose, { passive: true });
+            _scrollCloseBound = true;
+        }
+    }
+    function unbindScrollClose() {
+        window.removeEventListener('scroll', handleScrollClose);
+        _scrollCloseBound = false;
+    }
+
+    /* [FIX body.light] Las reglas CSS del popover usaban body.light, pero la
+       app nunca pone esa clase: el tema vive en <html data-theme="light">.
+       Sin estas reglas el popover quedaba con fondo #1a1625 y texto crema
+       sobre el tema claro (contraste ~1.6:1, ilegible). Aquí sincronizamos
+       la clase al tema real en cada render/apertura. */
+    function syncThemeClass() {
+        var light = document.documentElement.getAttribute('data-theme') === 'light';
+        document.body.classList.toggle('light', light);
+    }
+
+    /** Abre el popover. Foco al primer item. */
+    function openAuthMenu(event) {
+        if (event) { event.preventDefault(); event.stopPropagation(); }
+        if (!trigger || !popover) return;
+        if (isOpen) { closeAuthMenu({ returnFocus: true }); return; }
+        syncThemeClass();
+        isOpen = true;
+        trigger.setAttribute('aria-expanded', 'true');
+        popover.classList.add('open');
+        popover.setAttribute('aria-hidden', 'false');
+        if ('inert' in popover) popover.inert = false; else popover.removeAttribute('inert');
+        // Foco al primer item (delegado al siguiente tick para que el
+        // navegador haya pintado el popover)
+        window.requestAnimationFrame(function () {
+            if (items.length > 0) {
+                items[0].focus();
+                lastFocusedItem = items[0];
+            }
+        });
+        // Listeners de cierre global (se registran solo cuando está abierto)
+        document.addEventListener('click', handleOutsideClick, true);
+        document.addEventListener('keydown', handleEscKey);
+        bindScrollClose();
+        // Cierre al cambiar de ruta (popstate / hashchange)
+        window.addEventListener('hashchange', closeAuthMenu);
+        window.addEventListener('popstate', closeAuthMenu);
     }
 
     /** Teclado en el trigger:
