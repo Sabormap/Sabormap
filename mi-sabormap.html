@@ -1325,6 +1325,19 @@
             // Cargar datos
             try { await loadAllData(); } catch (e) { console.warn('[panel] loadAllData:', e); }
             renderInicio();
+            /* [FIX v2.0.38/B-36] Enrutado por hash: el popover de auth de la home
+               enlaza a mi-sabormap.html#favoritos y #resenas, pero este panel
+               nunca leía location.hash → el usuario aterrizaba siempre en
+               "Inicio" y el enlace parecía roto. Activamos el panel pedido y
+               el sidebar correspondiente (mismo mecanismo que switchPanel). */
+            try {
+                var _hashPanel = (window.location.hash || '').replace('#', '');
+                var _validPanels = ['inicio', 'favoritos', 'resenas', 'estadisticas', 'actividad', 'perfil', 'configuracion'];
+                if (_hashPanel && _validPanels.indexOf(_hashPanel) !== -1) {
+                    var _btn = document.querySelector('.sidebar-link[data-panel="' + _hashPanel + '"]');
+                    switchPanel(_hashPanel, _btn || null);
+                }
+            } catch (e) { console.warn('[panel] hash routing:', e); }
         })();
 
         async function loadAllData() {
@@ -1468,7 +1481,12 @@
                         <p class="place-card-meta"><i class="fas fa-map-pin"></i> Cargando…</p>
                         <div class="place-card-actions">
                             <a href="./?place=${encodeURIComponent(fav.place_id)}" class="btn btn-sm ver-mapa-btn"><i class="fas fa-map"></i> Ver en mapa</a>
-                            <button class="btn btn-sm btn-danger" onclick="removeFav('${fav.id}', '${escapeHtml(fav.place_id)}')">
+                            <!-- [FIX v2.0.38/B-35] data-attrs + lectura por dataset en vez de
+                                 interpolar place_id dentro del onclick: escapeHtml NO escapa la
+                                 comilla simple, así que un place_id/snapshot con ' rompía el
+                                 atributo (SyntaxError al hacer click → botón "Quitar" muerto).
+                                 Mismo patrón que ya usaba app.js con data-place-id. -->
+                            <button class="btn btn-sm btn-danger" data-fav-id="${fav.id}" data-place-id="${escapeHtml(fav.place_id)}" onclick="removeFav(this.dataset.favId, this.dataset.placeId)">
                                 <i class="fas fa-heart-crack"></i> Quitar
                             </button>
                         </div>
