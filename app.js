@@ -18,6 +18,25 @@
    U-04  búsqueda indexa platos, cartas y descripciones
    U-11  el modal legal ya no destruye el detalle del local
    C-09/C-10  tuteo y tildes unificados en los textos de UI
+   [auditoría v2] B-01..B-13 (detalle en CAMBIOS.md):
+   B-01  theme-color del tema oscuro usa el color real del fondo (#0b0e17);
+         antes pintaba la barra violeta con el tema oscuro activo
+   B-02  FAB de la ruleta se oculta bajo el drawer/menú móvil (como Novedades)
+   B-03  loadPlacesFromSupabase ya no re-renderiza la grilla cuando no agregó
+         nada (el refresco de 5 min "reseteaba" el scroll de la carta)
+   B-04  openReviewFormInline escapa el nombre del local (un apóstrofe rompía
+         el onclick → el formulario no abría en locales tipo "5 Esquinas'")
+   B-05  sharePlace comparte index.html?place=<id> (deep-link) en vez de la
+         home sin contexto
+   B-06  renderMapMarkers se ejecuta tras crear el mapa por primera vez
+         (faltaba la llamada: la vista mapa nacía sin marcadores)
+   B-07  al cerrar la carta, el foco vuelve al botón "Ver la carta completa"
+         (antes quedaba perdido detrás del sub-modal inert)
+   B-08  copyText corta la propagación del click: copiar la dirección ya no
+         cierra el drawer al pulsarla
+   B-09  navegación por teclado (↑/↓/Home/End) en el panel de notificaciones
+         + aria-label coherente en el FAB de Novedades al abrir/cerrar
+   B-10  imágenes del swiper del drawer con loading="lazy" y decoding="async"
    ═══════════════════════════════════════════════════════════════════ */
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -78,12 +97,16 @@ function toggleTheme() {
     try { localStorage.setItem('sabormap-theme', next); } catch (e) { console.warn('[theme] No se pudo guardar la preferencia:', e); }
 
     // [T-11] Actualizar TODAS las meta theme-color (hay una por esquema de color)
+    // [B-01] Color REAL del fondo de cada tema: oscuro → #0b0e17 (var(--bg)),
+    //   claro → #f8fafc. Antes se ponía #8b5cf6/#7c3aed (violetas): con el tema
+    //   oscuro activo la barra de direcciones quedaba violeta sobre un fondo
+    //   casi negro, y al cambiar de tema la barra no seguía al fondo.
     document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
-        m.setAttribute('content', next === 'dark' ? '#8b5cf6' : '#7c3aed');
+        m.setAttribute('content', next === 'dark' ? '#0b0e17' : '#f8fafc');
     });
 
     // Si el mapa existe, cambiar tiles
-    if (map && typeof mapTileLayer !== 'undefined') {
+    if (typeof map !== 'undefined' && map && typeof mapTileLayer !== 'undefined') {
         updateMapTiles(next);
     }
 }
@@ -1145,15 +1168,21 @@ async function loadPlacesFromSupabase() {
             console.info(`Supabase: ${added} locales publicados cargados (intento ${attempt}, total: ${staticPlaces.length})`);
 
             // Re-poblar el dropdown de barrios y volver a renderizar la grilla
-            if (typeof populateBarrios === 'function') populateBarrios();
-            if (typeof renderPlaces  === 'function') renderPlaces();
-            // ★ FIX [v2.0.7]: NO volver a llamar animateStats() aquí. Antes, esta
-            //   llamada recreaba el IntersectionObserver y re-animaba el contador
-            //   desde 0 hasta el nuevo total, provocando el salto visible
-            //   "256 → 257" cuando llegaba el local de Supabase. Ahora usamos
-            //   updateStatNumbers() que solo ajusta el valor final sin animar.
-            if (added > 0 && typeof updateStatNumbers === 'function') {
-                updateStatNumbers();
+            // SOLO si se agregaron locales nuevos. [B-03] Antes se llamaba
+            // incondicionalmente: el refresco de visibilitychange (>5 min oculta)
+            // re-renderizaba la grilla y "reseteaba" el scroll aunque no hubiera
+            // cambios (además de relanzar animaciones de tarjetas visibles).
+            if (added > 0) {
+                if (typeof populateBarrios === 'function') populateBarrios();
+                if (typeof renderPlaces  === 'function') renderPlaces();
+                // ★ FIX [v2.0.7]: NO volver a llamar animateStats() aquí. Antes, esta
+                //   llamada recreaba el IntersectionObserver y re-animaba el contador
+                //   desde 0 hasta el nuevo total, provocando el salto visible
+                //   "256 → 257" cuando llegaba el local de Supabase. Ahora usamos
+                //   updateStatNumbers() que solo ajusta el valor final sin animar.
+                if (typeof updateStatNumbers === 'function') {
+                    updateStatNumbers();
+                }
             }
             return true;
         } catch (err) {
@@ -1610,6 +1639,10 @@ function initMap() {
         attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 19
     }).addTo(map);
     setTimeout(() => map.invalidateSize(), 200);
+    /* [B-06] Faltaba esta llamada: la vista mapa nacía SIN marcadores hasta
+       que el usuario volvía a tocar un filtro. renderPlaces() solo llama a
+       renderMapMarkers cuando ya existía `map`, así que la primera apertura
+       dependía de ella. */
     renderMapMarkers(getFilteredPlaces());
 }
 
@@ -1649,6 +1682,12 @@ let lastFocusedElement = null;
 function openDrawerUI() {
     const overlay = document.getElementById('modalOverlay');
     const drawer = document.getElementById('modalDrawer');
+    /* [FIX foco] Capturar ANTES de tocar inert/aria-hidden del drawer: si el
+       drawer se abrió desde un elemento que ya quedó inert (p. ej. abrir la
+       ficha desde el mapa con el drawer ya inert), document.activeElement
+       era <body> y al cerrar no se devolvía el foco al origen. */
+    lastFocusedElement = (document.activeElement && document.activeElement !== document.body)
+        ? document.activeElement : null;
     drawer.setAttribute('role', 'dialog');
     drawer.setAttribute('aria-modal', 'true');
     drawer.setAttribute('aria-labelledby', 'drawerPlaceName');
@@ -1663,7 +1702,11 @@ function openDrawerUI() {
        closeDrawerUI lo devuelve. Idempotente y sin-op si no existe. */
     var _nvfab = document.getElementById('novedadesFab');
     if (_nvfab) _nvfab.classList.add('nv-fab-hidden');
-    lastFocusedElement = document.activeElement;
+    /* [B-02] Mismo tratamiento para el FAB de la ruleta: sin esto quedaba
+       flotando encima del drawer (z-index 9000 > 101) y podía robar el tap
+       sobre la carta. _closeRoulette / closeDrawerUI lo devuelven. */
+    var _rFab = document.getElementById('rouletteFab');
+    if (_rFab) _rFab.classList.add('nv-fab-hidden');
     setTimeout(() => { const c = drawer.querySelector('.drawer-close-btn'); if (c) c.focus(); }, 80);
 }
 
@@ -1680,16 +1723,26 @@ function closeDrawerUI() {
     /* FIX UI (notif-reg): devolver el FAB de Novedades al cerrar el drawer. */
     var _nvfab = document.getElementById('novedadesFab');
     if (_nvfab) _nvfab.classList.remove('nv-fab-hidden');
+    /* [B-02] Devolver también el FAB de la ruleta (si aún existe). */
+    var _rFab = document.getElementById('rouletteFab');
+    if (_rFab) _rFab.classList.remove('nv-fab-hidden');
     if (lastFocusedElement && document.contains(lastFocusedElement)) lastFocusedElement.focus();
     lastFocusedElement = null;
 }
 
-// Trampa de foco dentro del drawer mientras está abierto
+// Trampa de foco dentro del drawer mientras está abierto.
+// [B-07] Si el foco está dentro del sub-modal de la carta (que es visible
+//   mientras .open), el anillo se calcula con TODO lo enfocable del drawer;
+//   si el sub-modal está cerrado, se restringe a lo enfocable FUERA de él
+//   (el sub-modal sigue en el DOM con display:none, pero CSS.escape…
+//   simple: filtramos por closest y listo).
 document.addEventListener('keydown', (e) => {
     const drawer = document.getElementById('modalDrawer');
     if (e.key !== 'Tab' || !drawer.classList.contains('open')) return;
-    const focusables = drawer.querySelectorAll(
+    const subOpen = document.getElementById('menuSubModal').classList.contains('open');
+    const all = drawer.querySelectorAll(
         'button:not([disabled]), a[href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])');
+    const focusables = Array.from(all).filter(el => subOpen || !el.closest('#menuSubModal'));
     if (!focusables.length) return;
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
@@ -1741,7 +1794,7 @@ function openModal(id) {
         html += `
         <div class="swiper" id="modalSwiper" style="aspect-ratio:16/10;">
             <div class="swiper-wrapper">
-                ${validImages.map(img => `<div class="swiper-slide"><img src="${escAttr(img)}" alt="${escAttr(p.name)}" style="width:100%;height:100%;object-fit:cover;"></div>`).join('')}
+                ${validImages.map(img => `<div class="swiper-slide"><img src="${escAttr(img)}" alt="${escAttr(p.name)}" style="width:100%;height:100%;object-fit:cover;" loading="lazy" decoding="async"></div>`).join('')}
             </div>
             <div class="swiper-button-next"></div>
             <div class="swiper-button-prev"></div>
@@ -1830,7 +1883,7 @@ function openModal(id) {
                 <div class="drawer-info-icon"><i class="fas fa-location-dot" aria-hidden="true"></i></div>
                 <div>
                     <div class="drawer-info-label">Dirección</div>
-                    <button type="button" class="drawer-info-value copy-address" data-address="${escAttr(p.address)}" onclick="copyText(this.dataset.address);event.stopPropagation();" aria-label="Copiar dirección">${escapeHtmlLight(p.address)} <i class="fas fa-copy" aria-hidden="true" style="font-size:0.7rem;color:var(--muted);margin-left:4px;"></i></button>
+                    <button type="button" class="drawer-info-value copy-address" data-address="${escAttr(p.address)}" onclick="copyText(this.dataset.address, event)" aria-label="Copiar dirección">${escapeHtmlLight(p.address)} <i class="fas fa-copy" aria-hidden="true" style="font-size:0.7rem;color:var(--muted);margin-left:4px;"></i></button>
                 </div>
             </div>` : ''}
             ${p.phone && p.phone !== '#' ? `
@@ -1871,7 +1924,7 @@ function openModal(id) {
             <div class="review-skeleton" aria-hidden="true"></div>
             <div class="review-skeleton" aria-hidden="true"></div>
         </div>
-        <button class="drawer-write-review-btn" id="drawerWriteReviewBtn" onclick="openReviewFormInline('${escAttr(placeId)}', '${placeSource}', '${escAttr(p.name)}')" style="margin-top:14px">
+        <button class="drawer-write-review-btn" id="drawerWriteReviewBtn" onclick="openReviewFormInline('${escAttr(placeId)}', '${placeSource}', this.dataset.placeName)" data-place-name="${escAttr(p.name)}" style="margin-top:14px">
             <i class="fas fa-pen-to-square"></i> Escribir reseña
         </button>
         <div class="review-form-inline" id="reviewFormInline" data-place-id="${escAttr(placeId)}" data-place-source="${placeSource}" data-place-name="${escAttr(p.name)}">
@@ -2469,6 +2522,13 @@ function closeMenuSubModal() {
     if (_nextCatBtnObserver) { _nextCatBtnObserver.disconnect(); _nextCatBtnObserver = null; }
     const nav = document.getElementById('menuCatNav');
     if (nav) { nav.innerHTML = ''; nav.classList.add('hidden'); }
+    /* [B-07] Devolver el foco al botón que abrió la carta: el foco quedaba
+       dentro del sub-modal recién cerrado (oculto), y la siguiente pulsación
+       de Tab se perdía detrás del drawer. */
+    const backBtn = document.querySelector('#menuSubModal .menu-back-btn');
+    if (backBtn) { try { backBtn.blur(); } catch (e) {} }
+    const menuBtn = document.querySelector('#modalDrawerScroll .drawer-menu-btn');
+    if (menuBtn && document.contains(menuBtn)) { try { menuBtn.focus(); } catch (e) {} }
 }
 
 // Scroll del menú: mostrar/ocultar botón "ir arriba"
@@ -2512,24 +2572,41 @@ function _copyToClipboard(text) {
     }
     return Promise.resolve(_fallbackCopy(text));
 }
-function copyText(text) {
+function copyText(text, ev) {
+    /* [B-08] El botón vive dentro del drawer pero NO dentro de una tarjeta:
+       el stopPropagation explícito que había aquí sobraba cuando el click
+       venía del propio drawer, pero FALTABA para no re-disparar handlers
+       padres. Recibimos el evento y cortamos la propagación SIEMPRE, así
+       copiar la dirección no cierra/interfiere con nada más. */
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
     _copyToClipboard(text).then(ok => showToast(ok ? 'Dirección copiada' : 'No se pudo copiar'));
 }
 
+/* [B-05] sharePlace comparte el deep-link del local (index.html?place=<id>)
+   en vez de la URL de la home sin contexto: quien recibe el enlace cae
+   directo en la ficha del local. Sigue funcionando sin navigator.share
+   (fallback a portapapeles). */
 function sharePlace(id) {
     const p = staticPlaces.find(pl => String(pl.id) === String(id));
     if (!p) return;
     const text = `${p.name} — ${p.neighborhood}, La Habana | Sabormap`;
+    let url;
+    try {
+        url = new URL('index.html', window.location.href);
+        url.searchParams.set('place', String(p.id));
+        url = url.href;
+    } catch (e) { url = window.location.href; }
     if (navigator.share) {
-        navigator.share({ title: p.name, text, url: window.location.href }).catch(() => {});
+        navigator.share({ title: p.name, text, url }).catch(() => {});
     } else {
-        _copyToClipboard(text + ' ' + window.location.href)
+        _copyToClipboard(text + ' ' + url)
             .then(ok => showToast(ok ? 'Enlace copiado' : 'No se pudo copiar'));
     }
 }
 
 function showToast(msg) {
     const t = document.getElementById('toast');
+    if (!t) { console.warn('[toast] #toast no existe en el DOM:', msg); return; }
     t.textContent = msg;
     t.classList.add('show');
     setTimeout(() => t.classList.remove('show'), 2500);
@@ -2573,6 +2650,9 @@ function openMobileMenu() {
        ya lo dejan debajo, pero mejor no dejarlo clicable "a ciegas"). */
     var _nvfab = document.getElementById('novedadesFab');
     if (_nvfab) _nvfab.classList.add('nv-fab-hidden');
+    /* [B-02] Ocultar también el FAB de la ruleta bajo el menú móvil. */
+    var _rFab = document.getElementById('rouletteFab');
+    if (_rFab) _rFab.classList.add('nv-fab-hidden');
 }
 function closeMobileMenu() {
     const m = document.getElementById('mobileMenu');
@@ -2583,6 +2663,9 @@ function closeMobileMenu() {
     /* FIX UI (notif-reg): devolver el FAB al cerrar el menú móvil. */
     var _nvfab = document.getElementById('novedadesFab');
     if (_nvfab) _nvfab.classList.remove('nv-fab-hidden');
+    /* [B-02] Devolver también el FAB de la ruleta. */
+    var _rFab = document.getElementById('rouletteFab');
+    if (_rFab) _rFab.classList.remove('nv-fab-hidden');
 }
 
 /* ═══════════════════════════════════════════
@@ -3885,6 +3968,10 @@ function _injectRouletteStyles() {
                 right: 20px;
                 padding: 14px;
                 gap: 0;
+                /* [B-13] Área táctil mínima de 48px (WCAG 2.5.5): con solo el
+                   icono el botón medía ~45px. */
+                min-width: 48px;
+                min-height: 48px;
             }
             .roulette-fab span { display: none; }
         }
@@ -4374,7 +4461,7 @@ function _drawWheel(ctx, slices, rotation, highlightIdx, size) {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rotation);
-    ctx.font = 'bold 11px "Noto Sans SC", system-ui, -apple-system, sans-serif';
+    ctx.font = 'bold 11px "Space Grotesk", system-ui, -apple-system, sans-serif';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffffff';
 
@@ -4606,11 +4693,17 @@ function injectNovedadesStyles() {
            (#scrollBtns) los que suben para no chocar con él.
            index.html los coloca con .scroll-btns { bottom: 90px } (ocupan
            90–186 desde abajo); este botón ocupa 80–122 en desktop y 80–128
-           en móvil, así que bottom:140px deja 18 px de aire en desktop y 12
-           en móvil. El selector de id gana al de clase de index.html sin
+           en móvil, así que bottom:148px deja ~26 px de aire en desktop.
+           [B-13] En móvil (≤480px) la ventana es más estrecha: subimos a
+           156px para despejar los 48px del botón (128 desde abajo) sin que
+           los botones de scroll queden cortados en la parte alta de la
+           pantalla. El selector de id gana al de clase de index.html sin
            necesidad de !important, y sin esta regla los botones vuelven a
            su 90 px original (volverían a quedar tapados por el botón). */
-        #scrollBtns { bottom: 140px; }
+        #scrollBtns { bottom: 148px; }
+        @media (max-width: 480px) {
+            #scrollBtns { bottom: 156px; }
+        }
 
         /* FIX UI (notif-reg): FAB oculto mientras un modal a pantalla completa
            está abierto (drawer, menú móvil, ruleta). Lo togglean openDrawerUI/
@@ -5038,12 +5131,18 @@ function _positionNovedadesMenu() {
         panel.style.overflowY = 'auto';
     }
 
-    /* Centrar la flecha sobre el botón (su ancho cambia con el breakpoint) */
+    /* Centrar la flecha sobre el botón (su ancho cambia con el breakpoint).
+       [FIX notch] panel.getBoundingClientRect() devuelve el rect YA escalado
+       por la animación nvPopIn (transform: scale(0.92)→1): medir contra el
+       rect hacía que la flecha saliera desplazada del centro del botón al
+       abrir y "se acomodara" al terminar la animación. Con offsetWidth
+       (inmune a transforms) + la posición left real del rect, el centrado
+       es estable desde el primer frame. */
     var pr = panel.getBoundingClientRect();
     var btnCx = r.left + r.width / 2;
-    var notchRight = pr.right - btnCx;
+    var notchRight = (pr.left + panel.offsetWidth) - btnCx;
     if (notchRight < 14) notchRight = 14;
-    if (notchRight > pr.width - 26) notchRight = pr.width - 26;
+    if (notchRight > panel.offsetWidth - 26) notchRight = panel.offsetWidth - 26;
     panel.style.setProperty('--nv-notch-right', Math.round(notchRight) + 'px');
 }
 
@@ -5077,7 +5176,14 @@ function _openNovedades() {
     _nv.open = true;
     btn.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
-    btn.setAttribute('aria-label', 'Cerrar novedades');
+    /* [B-09] El módulo de notificaciones también escribe el aria-label del
+       FAB (contador de no leídas). Al abrir/cerrar el popover lo ajustamos
+       en el mismo formato "Novedades: N sin leer"/"Novedades" para que no
+       quede un "Cerrar novedades" contradictorio con el badge real. */
+    var _nvCount = (typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0;
+    btn.setAttribute('aria-label', _nvCount > 0
+        ? 'Novedades: ' + _nvCount + ' notificaciones sin leer'
+        : 'Novedades');
     panel.classList.add('open');
     _positionNovedadesMenu();
 
@@ -5104,7 +5210,11 @@ function closeNovedades() {
     document.removeEventListener('keydown', _nvOnKeyDown, true);
     btn.classList.remove('open');
     btn.setAttribute('aria-expanded', 'false');
-    btn.setAttribute('aria-label', 'Abrir novedades');
+    /* [B-09] Mismo formato que el módulo de notificaciones (ver _openNovedades). */
+    var _nvCount2 = (typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0;
+    btn.setAttribute('aria-label', _nvCount2 > 0
+        ? 'Novedades: ' + _nvCount2 + ' notificaciones sin leer'
+        : 'Novedades');
     panel.classList.remove('open');
 
     /* Con movimiento reducido: ocultar ya (sin .closing, que usaría animación).
@@ -5762,9 +5872,10 @@ function toggleNotificationsPanel(force) {
     if (want) openNotificationsPanel(); else closeNotificationsPanel();
 }
 
-/* Teclado global mientras el panel está abierto: Esc cierra, Tab queda
+/* Teclado global mientras el panel está abierto: Esc cierra, ↑/↓/Home/End
+   recorren los ítems (mismo patrón que el popover de Novedades). Tab queda
    atrapado en móvil (bottom-sheet); en desktop el Tab sale y el cierre
-   por click-fuera cubre el resto. */
+   por click-fuera cubre el resto. [B-09] Antes solo existían Esc/Tab. */
 function _notifPanelOnKey(e) {
     if (!_npanel.open) return;
     const panel = document.getElementById('notifPanel');
@@ -5783,6 +5894,21 @@ function _notifPanelOnKey(e) {
         } else if (!e.shiftKey && document.activeElement === last) {
             e.preventDefault(); first.focus();
         }
+        return;
+    }
+    // [B-09] Flechas/Home/End: navegación de lista tipo menú.
+    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (keys.indexOf(e.key) === -1) return;
+    const items = panel.querySelectorAll('.notif-item[tabindex="0"], a, button');
+    const arr = Array.prototype.slice.call(items).filter(function (el) { return el.offsetParent !== null; });
+    if (!arr.length) return;
+    e.preventDefault();
+    var idx = arr.indexOf(document.activeElement);
+    switch (e.key) {
+        case 'ArrowDown': arr[(idx + 1) % arr.length].focus(); break;
+        case 'ArrowUp':   arr[(idx - 1 + arr.length) % arr.length].focus(); break;
+        case 'Home':      arr[0].focus(); break;
+        case 'End':       arr[arr.length - 1].focus(); break;
     }
 }
 
@@ -6235,7 +6361,14 @@ function installNovedadesNotificationsHook() {
 // fetch de notificaciones corría con sb=null y solo quedaba el cache). sb se
 // crea en scope global al inicio de app.js; este reintento cubre el caso
 // raro de SDK aún cargando. Máx ~10 s, luego arranca igual (cache-first).
+// [FIX doble-init] Guard _notificationsInited: si el DOMContentLoaded corre
+// con sb listo y LUEGO expira el intervalo (o viceversa), la función podía
+// ejecutarse dos veces → doble canal realtime, doble polling y doble
+// <span id="notifAriaLive"> en el body.
+let _notificationsInited = false;
 function _initGlobalNotifications() {
+    if (_notificationsInited) return;
+    _notificationsInited = true;
     try {
         injectNotificationStyles();
 
@@ -6251,7 +6384,7 @@ function _initGlobalNotifications() {
             if (typeof setNovedadesBadge === 'function') setNovedadesBadge(0);
         }
 
-        // Región aria-live para el contador (sr-only).
+        // Región aria-live para el contador (sr-only). Idempotente (ver guard).
         const live = document.createElement('span');
         live.id = 'notifAriaLive';
         live.className = 'notif-sr-only';
