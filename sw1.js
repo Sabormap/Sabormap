@@ -1,6 +1,29 @@
 /* ═══════════════════════════════════════════════════════════════════
    sw1.js — Service Worker del Dashboard SaborMap
-   [v2.0.33 — FIX: botones flotantes de scroll (subir/bajar):
+   [v2.0.37 — AUDITORÍA v2 + resiliencia del propio SW:
+    · Bump de VERSION para re-precachear el shell del dashboard tras el
+      despliegue de la auditoría v2 de la home (sw.js v2.0.34, app.js
+      ?v=20261130a, index.html, auth-menu.js, cuenta.html,
+      mi-sabormap.html). dashboard.html sigue network-first, así que el
+      bump del SW no es estrictamente necesario para sus fixes, pero
+      mantiene la familia de caches al día y dispara el aviso de
+      actualización en las pestañas abiertas.
+    · FIX (este archivo): la limpieza del activate ahora solo borra
+      caches de la familia "sabormap-dashboard-(static|runtime)-*".
+      Este SW y sw.js (home pública) comparten scope './' en el mismo
+      origen: antes cada activate de uno borraba los caches del otro →
+      ping-pong de reinstalaciones y precaches re-descargados en cada
+      despliegue (el dashboard perdía su shell offline cada vez que se
+      publicaba un cambio en la home, y al revés).
+    · FIX (este archivo): networkFirst sirve la copia buena de
+      RUNTIME_CACHE también ante respuestas 4xx/5xx (antes solo ante
+      fallo de red → un deploy a medias mostraba el error en pantalla).
+    · FIX (este archivo): eliminada la rama muerta `url.pathname === './'`
+      (un pathname real nunca es './'; la navegación raíz llega como '/').
+    · Hereda v2.0.33 (FIX botones flotantes de scroll), v2.0.32 (ocultos
+      en login), v2.0.31 (sold_out-sync en cola offline) y toda la cola
+      offline con IndexedDB (processQueueInSW / sendOpToClient).
+   [v2.0.33_OLD — FIX: botones flotantes de scroll (subir/bajar):
     (1) tras logout+login los botones ya no reaparecian en add-place
         porque las variables _scrollDownBtn/_scrollUpBtn se quedaban
         apuntando a elementos huerfanos. Ahora handleLogout y
@@ -42,7 +65,7 @@
    Para publicar una versión nueva: sube el valor de VERSION.
    ═══════════════════════════════════════════════════════════════════ */
 
-const VERSION = 'v2.0.35'; // ↑ súbelo en cada despliegue — v2.0.35: FIX H1 botón "Actualizar Publicado" muerto tras fallo de validación (abort helper); FIX placeForm ReferenceError en savePlaceDraft
+const VERSION = 'v2.0.37'; // [v2.0.37] AUDITORÍA v2 + resiliencia del propio SW: (1) limpieza del activate restringida a la familia "sabormap-dashboard-(static|runtime)-*" — este SW y sw.js comparten scope './' en el mismo origen y antes cada activate borraba los caches del otro → ping-pong de reinstalaciones mutuas con cada despliegue; (2) networkFirst sirve la copia buena de RUNTIME_CACHE también ante 4xx/5xx (antes solo ante fallo de red → un deploy a medias mostraba el error en pantalla); (3) eliminada la rama muerta url.pathname === './'. El bump además re-precachea el shell y dispara el aviso de actualización tras desplegar la auditoría v2 de la home (sw.js v2.0.34 + app.js?v=20261130a + index.html + auth-menu.js + cuenta.html + mi-sabormap.html). // ↑ súbelo en cada despliegue — v2.0.36: NOTIFICACIONES GLOBALES [dashboard.html]: nuevo tab admin "Notificaciones" (sidebar + panel-admin-notifications + modal notificationModal + CRUD JS: renderNotificationsAdminTable/openNotificationForm/saveNotification/deleteNotification/toggleNotificationActive, loadAdminNotifications en loadAdminData, initNotificationFormListeners tras login admin). dashboard.html sigue network-first (ya cubierto). Requiere ejecutar 1-supabase-notificaciones.sql. // v2.0.35: FIX H1 botón "Actualizar Publicado" muerto tras fallo de validación (abort helper); FIX placeForm ReferenceError en savePlaceDraft
 const STATIC_CACHE = `sabormap-dashboard-static-${VERSION}`;
 const RUNTIME_CACHE = `sabormap-dashboard-runtime-${VERSION}`;
 
@@ -94,8 +117,17 @@ self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
         const keep = new Set([STATIC_CACHE, RUNTIME_CACHE]);
         const keys = await caches.keys();
+        /* ★ FIX [v2.0.37]: borrar SOLO los caches de esta familia de SW.
+           Este worker y sw.js (home pública) comparten scope './' en el
+           mismo origen, pero cada uno gestiona sus propios caches
+           ('sabormap-dashboard-static-*' vs 'sabormap-static-*'). Antes el
+           filtro era "todo lo que no sea mío" → cada activate del SW del
+           dashboard borraba los caches de la home (y viceversa): dos
+           reinstalaciones en ping-pong, precaches re-descargados y shell
+           offline perdido con cada despliegue. */
+        const OWN = /^sabormap-dashboard-(static|runtime)-/;
         await Promise.all(
-            keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k))
+            keys.filter((k) => OWN.test(k) && !keep.has(k)).map((k) => caches.delete(k))
         );
         await self.clients.claim();
         const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -121,7 +153,7 @@ self.addEventListener('fetch', (event) => {
             url.pathname.endsWith('/app.js') ||
             url.pathname.endsWith('/places.js') ||
             url.pathname.endsWith('/index.html') ||
-            url.pathname === '/' || url.pathname === './') {
+            url.pathname === '/') {
             event.respondWith(networkFirst(req));
             return;
         }
@@ -137,14 +169,20 @@ self.addEventListener('fetch', (event) => {
 
 async function networkFirst(req) {
     const cache = await caches.open(RUNTIME_CACHE);
+    /* ★ FIX [v2.0.37]: la última versión BUENA se consulta ANTES del fetch
+       y se sirve también ante 4xx/5xx — antes solo se usaba en el catch de
+       red, y un deploy a medias (404/500) llegaba directo al documento. */
+    const cachedCopy = await cache.match(req);
     try {
         const fresh = await fetch(req);
         if (fresh && (fresh.status === 200 || fresh.type === 'opaque')) {
             cache.put(req, fresh.clone()).catch(() => {});
+            return fresh;
         }
+        if (cachedCopy) return cachedCopy;
         return fresh;
     } catch (err) {
-        const cached = (await cache.match(req)) ||
+        const cached = cachedCopy ||
                        (await caches.match(req)) ||
                        (await caches.match('./dashboard.html')) ||
                        (await caches.match('./'));
