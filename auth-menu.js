@@ -118,8 +118,12 @@
                 '<span>Mis reseñas</span>' +
             '</a>' +
             '<div class="auth-popover-divider" role="presentation"></div>' +
+            /* [FIX v2.0.38/B-33] Fallback visible: si handleFoodieLogout no existe
+               (app.js no cargó / CDN caído), el botón "Cerrar sesión" era un no-op
+               silencioso. Ahora muestra el error y ofrece ir a la página de
+               cuenta, donde foodies-app.js tiene su propio logout. */
             '<button type="button" class="auth-popover-item" role="menuitem" tabindex="-1" ' +
-                'onclick="if(typeof handleFoodieLogout===\'function\'){handleFoodieLogout()}">' +
+                'onclick="if(typeof handleFoodieLogout===\'function\'){handleFoodieLogout()}else{alert(\'No se pudo cerrar la sesión aquí. Te llevamos a tu cuenta para intentarlo de nuevo.\');window.location.href=\'cuenta.html\'}">' +
                 '<i class="fas fa-sign-out-alt" aria-hidden="true"></i>' +
                 '<span>Cerrar sesión</span>' +
             '</button>';
@@ -183,6 +187,7 @@
         if (event) { event.preventDefault(); event.stopPropagation(); }
         if (!trigger || !popover) return;
         if (isOpen) { closeAuthMenu({ returnFocus: true }); return; }
+        syncThemeClass(); // [FIX body.light] tema claro legible en el popover
         isOpen = true;
         trigger.setAttribute('aria-expanded', 'true');
         popover.classList.add('open');
@@ -199,7 +204,7 @@
         // Listeners de cierre global (se registran solo cuando está abierto)
         document.addEventListener('click', handleOutsideClick, true);
         document.addEventListener('keydown', handleEscKey);
-        window.addEventListener('scroll', handleScrollClose, { passive: true });
+        bindScrollClose(); // [FIX scroll-close] guard: no duplicar listeners
         // Cierre al cambiar de ruta (popstate / hashchange)
         window.addEventListener('hashchange', closeAuthMenu);
         window.addEventListener('popstate', closeAuthMenu);
@@ -276,33 +281,14 @@
         document.body.classList.toggle('light', light);
     }
 
-    /** Abre el popover. Foco al primer item. */
-    function openAuthMenu(event) {
-        if (event) { event.preventDefault(); event.stopPropagation(); }
-        if (!trigger || !popover) return;
-        if (isOpen) { closeAuthMenu({ returnFocus: true }); return; }
-        syncThemeClass();
-        isOpen = true;
-        trigger.setAttribute('aria-expanded', 'true');
-        popover.classList.add('open');
-        popover.setAttribute('aria-hidden', 'false');
-        if ('inert' in popover) popover.inert = false; else popover.removeAttribute('inert');
-        // Foco al primer item (delegado al siguiente tick para que el
-        // navegador haya pintado el popover)
-        window.requestAnimationFrame(function () {
-            if (items.length > 0) {
-                items[0].focus();
-                lastFocusedItem = items[0];
-            }
-        });
-        // Listeners de cierre global (se registran solo cuando está abierto)
-        document.addEventListener('click', handleOutsideClick, true);
-        document.addEventListener('keydown', handleEscKey);
-        bindScrollClose();
-        // Cierre al cambiar de ruta (popstate / hashchange)
-        window.addEventListener('hashchange', closeAuthMenu);
-        window.addEventListener('popstate', closeAuthMenu);
-    }
+    /* [FIX v2.0.38/B-32] Este archivo definía openAuthMenu DOS veces: la
+       primera (líneas de arriba, sin syncThemeClass ni bindScrollClose) era
+       la que quedaba VIVA por el hoisting de function declarations — la
+       segunda sobrescribía a la primera, pero el orden de lectura hacía que
+       edits futuros tocaran la copia equivocada y los fixes (syncThemeClass,
+       scroll-close con guard) corrieran el riesgo de perderse. Se elimina
+       la versión INFERIOR (duplicada) y queda esta única implementación
+       canónica con todos los fixes integrados. */
 
     /** Teclado en el trigger:
      *  Enter / Space → NO se manejan aquí: el <button> sintetiza click
@@ -377,9 +363,14 @@
             // Sin trigger no hay nada que hacer (puede ser otra página)
             return;
         }
-        // Render inicial: estado "logged out" por defecto. updateAuthButton()
-        // lo sobreescribirá cuando initFoodieSession() determine el estado real.
-        renderPopoverItems(false, null);
+        /* Render inicial: estado "logged out" por defecto. updateAuthButton()
+           lo sobreescribirá cuando initFoodieSession() determine el estado real.
+           [FIX v2.0.38/B-34] Solo si aún no hay sesión conocida: app.js carga
+           ANTES (script order en index.html) y ya pudo llamar a
+           updateAuthButton(true) con el usuario real; este render lo pisaba
+           y el botón mostraba "Entrar" un instante (flash) aunque el comensal
+           estuviera logueado. */
+        if (!window.currentFoodie) renderPopoverItems(false, null);
         // Marcar el popover como inert al inicio (lo está en HTML, pero por
         // si acaso el navegador no soporta el atributo HTML)
         if ('inert' in popover) popover.inert = true; else popover.setAttribute('inert', '');
