@@ -459,7 +459,7 @@
             content: ''; position: absolute; inset: 0;
             opacity: 0.12;
             transition: opacity 0.3s ease;
-pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this, it intercepts the click on the heart in the drawer (.drawer-fav-btn is static, without z-index) → "it does nothing, purely aesthetic". ::after and .drawer-cat-orb already had pointer-events:none; ::before did not. */efore no. */
+            pointer-events: none; /* [FIX favorites] overlay inset:0 sin esto interceptaba el clic del corazón del drawer (.drawer-fav-btn era estático). ::after y .drawer-cat-orb ya lo tenían; ::before no. [FIX v2.0.38/B-29] comentario restaurado: un patch anterior dejó el texto corrupto "*/efore no. */" y el CSS quedaba mal formado. */
         }
         .drawer-cat-banner.cat-bar::before {
             background: linear-gradient(135deg, var(--accent), #6d28d9, #a855f7);
@@ -738,8 +738,33 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
         .pulse { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
         .open-badge.open .pulse { background: #10b981; animation: pulse 2s ease-in-out infinite; }
         .open-badge.closed .pulse { background: #ef4444; }
+        .badge-main { font-weight: 600; }
         .badge-sub { font-weight: 500; opacity: 0.85; font-size: 0.68rem; }
         @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+        /* [FIX v2.0.38/B-30] Skeleton shimmer de reseñas: app.js (v2.0.30)
+           pinta .review-skeleton en #drawerReviewsList mientras cargan, pero
+           el CSS nunca existió aquí → el usuario veía dos <div> vacíos sin
+           altura (parecía contenido roto). Mismo patrón que .notif-skeleton. */
+        .review-skeleton {
+            height: 86px; border-radius: 12px; margin-bottom: 10px;
+            background: linear-gradient(90deg,
+                var(--card-hover) 25%,
+                color-mix(in srgb, var(--card-hover, #1e254a) 55%, var(--border, #2a2f4a)) 50%,
+                var(--card-hover) 75%);
+            background-size: 200% 100%;
+            animation: reviewShimmer 1.3s ease-in-out infinite;
+        }
+        @supports not (background: color-mix(in srgb, red, blue)) {
+            .review-skeleton { background: var(--card-hover); animation: none; opacity: 0.6; }
+        }
+        @keyframes reviewShimmer {
+            from { background-position: 200% 0; }
+            to   { background-position: -200% 0; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .review-skeleton { animation: none; opacity: 0.6; }
+        }
 
         /* Footer */
         .site-footer { position: relative; z-index: 2; background: var(--surface); border-top: 1px solid var(--border); }
@@ -1233,7 +1258,7 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
                 <a href="https://sabormap.com/imperium" class="nav-link">Servicios Pro</a>
                 <a href="nosotros.html" class="nav-link">Nosotros</a>
                 <a href="informacion.html" class="nav-link">Información</a>
-                <button onclick="document.getElementById('searchInput').focus()" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 16px;color:var(--muted);cursor:pointer;font-family:inherit;font-size:0.85rem;display:flex;align-items:center;gap:8px;transition:all 0.3s ease;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'" aria-label="Buscar">
+                <button onclick="var s=document.getElementById('searchInput');if(s){s.focus();s.scrollIntoView({behavior:'smooth',block:'center'})}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 16px;color:var(--muted);cursor:pointer;font-family:inherit;font-size:0.85rem;display:flex;align-items:center;gap:8px;transition:all 0.3s ease;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'" aria-label="Buscar">
                     <i class="fas fa-search" style="font-size:0.8rem;"></i> Buscar
                 </button>
                 <!-- BOTON TOGGLE DE TEMA -->
@@ -1271,7 +1296,7 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
         <a href="https://sabormap.com/imperium" onclick="closeMobileMenu()">Servicios Pro</a>
         <a href="nosotros.html" onclick="closeMobileMenu()">Nosotros</a>
         <a href="informacion.html" onclick="closeMobileMenu()">Informacion</a>
-        <a href="#directorios" onclick="closeMobileMenu();setTimeout(()=>document.getElementById('searchInput').focus(),350)">Buscar</a>
+        <a href="#directorios" onclick="closeMobileMenu();setTimeout(()=>{var s=document.getElementById('searchInput');if(s)s.focus()},350)">Buscar</a>
     </div>
 
     <main style="position:relative;z-index:2;">
@@ -1329,7 +1354,12 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
                 <div style="display:flex;align-items:center;gap:16px;margin-left:auto;">
                     <!-- [U-08] ya no hay un número hardcodeado: renderPlaces lo actualiza al cargar -->
                     <span id="resultCount" style="color:var(--muted);font-size:0.85rem;">Cargando catálogo…</span>
-                    <div class="view-toggle" style="display:none;">
+                    <div class="view-toggle">
+                        <!-- [FIX v2.0.38/B-31] display:none eliminado: la vista mapa
+                             (Leaflet bajo demanda, marcadores, popups con openModal) está
+                             completamente cableada en app.js pero era INACCESIBLE — el
+                             usuario veía los botones muertos tras un cambio de diseño.
+                             setView()/initMap()/renderMapMarkers() funcionan en PC y móvil. -->
                         <button class="view-toggle-btn active" id="gridViewBtn" onclick="setView('grid')"><i class="fas fa-th-large"></i> Grilla</button>
                         <button class="view-toggle-btn" id="mapViewBtn" onclick="setView('map')"><i class="fas fa-map-marked-alt"></i> Mapa</button>
                     </div>
@@ -1461,12 +1491,18 @@ pointer-events: none; /* [FIX favorites] absolute overlay inset:0: without this,
          apóstrofes en reseñas, deep-link en compartir, marcadores del mapa al
          primer render, foco/trampa Tab del sub-modal, teclado en notificaciones,
          lazy del swiper, apilado de FABs en móvil). -->
-    <script src="app.js?v=20261130a"></script>
+    <!-- ★ v2.0.38: cache-buster bumpeado por la corrección de bugs funcionales
+         (B-14..B-36, ver CAMBIOS.md): XSS en links de la carta, horarios que
+         cierran a las 00:00, índice de búsqueda stale, races del drawer,
+         null-guards, badge con span, visibilitychange offline, CSS del skeleton
+         de reseñas, toggle Grilla/Mapa visible, auth-menu sin duplicados,
+         removeFav por dataset, enrutado #favoritos/#resenas en mi-sabormap. -->
+    <script src="app.js?v=20261130b"></script>
     <!-- [v2.1.0] auth-menu.js — Auth unificado (popover Entrar/Crear cuenta).
          Carga DESPUÉS de app.js para poder sobrescribir window.updateAuthButton
          con updateAuthUI (pinta botón + popover de forma consistente).
          Network-first en el SW: lógica de auth, siempre fresca cuando hay red. -->
-    <script src="auth-menu.js?v=1"></script>
+    <script src="auth-menu.js?v=2"></script>
 
 <script>
 /* [S-01] JSON-LD del catálogo generado en runtime desde staticPlaces:
