@@ -8,8 +8,9 @@
     <meta name="description" content="Crea tu cuenta de comensal en SaborMap: guarda favoritos, escribe reseñas y descubre dónde comer bien en La Habana.">
     <meta name="robots" content="index, follow">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cfmqwnfimpfuivqmsxju.supabase.co https://*.supabase.co; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' https://cfmqwnfimpfuivqmsxju.supabase.co wss://cfmqwnfimpfuivqmsxju.supabase.co https://*.supabase.co wss://*.supabase.co; frame-ancestors 'none'; base-uri 'self'; form-action 'self'">
+    <!-- [B-01] theme-color = color real del fondo de cada tema (antes: violeta en claro) -->
     <meta name="theme-color" content="#0b0e17" media="(prefers-color-scheme: dark)">
-    <meta name="theme-color" content="#7c3aed" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="SaborMap">
@@ -672,6 +673,11 @@
             } catch (e) {
                 document.documentElement.setAttribute('data-theme', 'dark');
             }
+            // [B-01] Sincronizar la meta theme-color con el tema resuelto.
+            var _t = document.documentElement.getAttribute('data-theme') || 'dark';
+            document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
+                m.setAttribute('content', _t === 'dark' ? '#0b0e17' : '#f8fafc');
+            });
         })();
 
         // Toggle de tema — mismo comportamiento que toggleTheme() de app.js
@@ -681,9 +687,10 @@
             const next = current === 'dark' ? 'light' : 'dark';
             html.setAttribute('data-theme', next);
             try { localStorage.setItem('sabormap-theme', next); } catch (e) {}
-            // Actualizar TODAS las meta theme-color (mismo que la home)
+            // [B-01] Actualizar TODAS las meta theme-color con el color REAL
+            //   del fondo del tema activo (antes: violeta en claro).
             document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
-                m.setAttribute('content', next === 'dark' ? '#0b0e17' : '#7c3aed');
+                m.setAttribute('content', next === 'dark' ? '#0b0e17' : '#f8fafc');
             });
             showToast(next === 'dark' ? 'Tema oscuro activado' : 'Tema claro activado');
         }
