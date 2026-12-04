@@ -1128,6 +1128,11 @@
                 <a role="button" tabindex="0" class="sidebar-link" data-panel="add-place" onclick="startNewPlace()">
                     <i aria-hidden="true" class="fas fa-plus-circle"></i> Agregar Local
                 </a>
+                <!-- [v2.0.39] Eventos por local (sección "Eventos" del popover de Novedades de la home) -->
+                <a role="button" tabindex="0" class="sidebar-link" data-panel="events" onclick="switchPanel('events',this)">
+                    <i aria-hidden="true" class="fas fa-calendar-days"></i> Eventos
+                    <span class="link-badge" id="eventsCount">0</span>
+                </a>
 
                 <div class="sidebar-section-label admin-section" style="display:none">
                     <i aria-hidden="true" class="fas fa-crown" style="color:var(--amber);margin-right:4px"></i> Administración
@@ -1680,6 +1685,60 @@
                     </div>
                 </div>
             </div>
+            <!-- ===== EVENTOS [v2.0.39] ===== -->
+            <div class="panel" id="panel-events">
+                <div class="content-area" style="padding:32px">
+                    <div class="admin-section-header">
+                        <div>
+                            <h2><i aria-hidden="true" class="fas fa-calendar-days" style="color:var(--secondary);margin-right:8px"></i>Eventos</h2>
+                            <p id="eventsSubtitle">Eventos de tus locales que aparecen en la secci&oacute;n Eventos de Novedades en la p&aacute;gina principal</p>
+                        </div>
+                        <button class="btn-primary" onclick="openEventForm()"><i aria-hidden="true" class="fas fa-plus"></i> Nuevo evento</button>
+                    </div>
+                    <div class="admin-quick-stats" id="eventsStats"></div>
+                    <div class="admin-filter-bar">
+                        <div class="admin-search-wrap">
+                            <i aria-hidden="true" class="fas fa-search"></i>
+                            <input type="text" class="admin-search" id="eventsSearch" placeholder="Buscar evento..." aria-label="Buscar evento por t&iacute;tulo, descripci&oacute;n o local" oninput="debounce(filterEvents, 250)()">
+                        </div>
+                        <select class="admin-filter-select" id="eventsCatFilter" onchange="filterEvents()" aria-label="Filtrar eventos por categor&iacute;a">
+                            <option value="">Todas las categor&iacute;as</option>
+                            <option value="musica">M&uacute;sica</option>
+                            <option value="gastronomia">Gastronom&iacute;a</option>
+                            <option value="cultura">Cultura</option>
+                            <option value="deportes">Deportes</option>
+                            <option value="talleres">Talleres</option>
+                            <option value="promociones">Promociones</option>
+                            <option value="otros">Otros</option>
+                        </select>
+                        <select class="admin-filter-select" id="eventsPlaceFilter" onchange="filterEvents()" aria-label="Filtrar eventos por local">
+                            <option value="">Todos los locales</option>
+                        </select>
+                    </div>
+                    <div class="admin-table-wrap">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>T&iacute;tulo</th>
+                                    <th>Categor&iacute;a</th>
+                                    <th>Local</th>
+                                    <th>Estado</th>
+                                    <th>Fecha</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="eventsBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="empty-state" id="eventsEmpty" style="display:none">
+                        <i aria-hidden="true" class="fas fa-calendar-xmark"></i>
+                        <h3>No hay eventos</h3>
+                        <p id="eventsEmptyText">Crea el primer evento para que aparezca en la secci&oacute;n Eventos de Novedades de la home.</p>
+                        <button class="btn-primary" onclick="openEventForm()"><i aria-hidden="true" class="fas fa-plus"></i> Nuevo evento</button>
+                    </div>
+                </div>
+            </div>
+
             <!-- ===== ADMIN: NOTIFICACIONES [v2.0.31] ===== -->
             <div class="panel" id="panel-admin-notifications">
                 <div class="content-area" style="padding:32px">
@@ -2011,6 +2070,81 @@
             <div style="display:flex;gap:10px;margin-top:24px;justify-content:flex-end">
                 <button class="btn-secondary" onclick="closeModal('notificationModal')">Cancelar</button>
                 <button class="btn-primary" onclick="saveNotification()"><i aria-hidden="true" class="fas fa-save"></i> Guardar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ====== MODAL: Evento (crear/editar) [v2.0.39] ====== -->
+    <!-- Espejo del modal de notificaciones. SIN campos de fecha: starts_at /
+         ends_at existen en la tabla pero no se editan aquí (quedan null =
+         visible mientras is_active esté activado). -->
+    <div class="modal-overlay" id="eventModal">
+        <div class="modal-box" style="max-width:560px">
+            <h3 style="font-size:1.15rem;font-weight:700;margin-bottom:20px" id="eventModalTitle">Nuevo evento</h3>
+            <input type="hidden" id="eventEditId">
+            <div style="display:flex;flex-direction:column;gap:14px">
+                <div>
+                    <label class="form-label">Local <span class="required">*</span></label>
+                    <select class="form-select" id="ev-place">
+                        <option value="">Seleccionar un local...</option>
+                    </select>
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">Solo aparecen los locales que puedes gestionar (los tuyos; todos si eres admin).</p>
+                </div>
+                <div>
+                    <label class="form-label">T&iacute;tulo <span class="required">*</span></label>
+                    <input type="text" class="form-input" id="ev-title" maxlength="120" placeholder="Ej: Noche de jazz en vivo">
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:3px"><span id="ev-title-count">0</span>/120 caracteres</p>
+                </div>
+                <div>
+                    <label class="form-label">Descripci&oacute;n <span class="required">*</span></label>
+                    <textarea class="form-input" id="ev-description" maxlength="1000" rows="3" placeholder="Ej: Tr&iacute;o de jazz en la terraza, dos sets por noche. Reserva tu mesa." style="resize:vertical;min-height:80px"></textarea>
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:3px"><span id="ev-description-count">0</span>/1000 caracteres</p>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                    <div>
+                        <label class="form-label">Categor&iacute;a</label>
+                        <select class="form-select" id="ev-category">
+                            <option value="musica">M&uacute;sica</option>
+                            <option value="gastronomia">Gastronom&iacute;a</option>
+                            <option value="cultura">Cultura</option>
+                            <option value="deportes">Deportes</option>
+                            <option value="talleres">Talleres</option>
+                            <option value="promociones">Promociones</option>
+                            <option value="otros" selected>Otros</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Precio (opcional)</label>
+                        <input type="text" class="form-input" id="ev-price" maxlength="60" placeholder="Gratis, $10, Consultar...">
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label">Etiquetas (opcional, separadas por comas)</label>
+                    <input type="text" class="form-input" id="ev-tags" maxlength="300" placeholder="jazz, terraza, en vivo">
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">M&aacute;ximo 10. Ej: jazz, terraza, en vivo</p>
+                </div>
+                <div>
+                    <label class="form-label">Imagen (opcional)</label>
+                    <div style="display:flex;gap:8px;align-items:center">
+                        <input type="url" class="form-input" id="ev-image-url" placeholder="https://..." style="flex:1">
+                        <button type="button" class="btn-secondary btn-sm" id="ev-image-btn" onclick="document.getElementById('ev-image-file').click()" title="Subir imagen desde tu dispositivo" style="flex-shrink:0">
+                            <i aria-hidden="true" class="fas fa-upload"></i>
+                        </button>
+                        <span id="ev-image-preview" aria-hidden="true" style="width:40px;height:40px;border-radius:10px;background:var(--card);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--muted);flex-shrink:0;overflow:hidden"><i class="fas fa-image"></i></span>
+                    </div>
+                    <input type="file" id="ev-image-file" accept="image/*" style="display:none" onchange="uploadEventImage(this)">
+                    <p style="font-size:0.7rem;color:var(--muted);margin-top:4px">Pega una URL o sube una imagen (se guarda en el bucket <code>place-images</code>).</p>
+                </div>
+                <div>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.88rem">
+                        <input type="checkbox" id="ev-is-active" checked style="accent-color:var(--accent);width:18px;height:18px">
+                        Activo (visible en la home)
+                    </label>
+                </div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:24px;justify-content:flex-end">
+                <button class="btn-secondary" onclick="closeModal('eventModal')">Cancelar</button>
+                <button class="btn-primary" onclick="saveEvent()"><i aria-hidden="true" class="fas fa-save"></i> Guardar</button>
             </div>
         </div>
     </div>
@@ -3235,7 +3369,10 @@
             if (authScreen) authScreen.style.display = 'flex';
             try { showView('login'); } catch (e) {}
             currentUser = null; userProfile = null; userSubscription = null;
-            myPlaces = []; allPlaces = []; allProfiles = []; allSubs = []; allLogs = [];
+            myPlaces = []; allPlaces = []; allProfiles = []; allSubs = []; allLogs = []; allEvents = [];
+            // [v2.0.39] Eventos: cortar el canal realtime del dashboard
+            try { if (_eventsDashChannel && sb && sb.removeChannel) sb.removeChannel(_eventsDashChannel); } catch (e) {}
+            _eventsDashChannel = null; eventsRealtimeOn = false;
             // ★ FIX [v2.0.23] Limpiar ops huérfanas de sesiones anteriores.
             try { await clearOpsForCurrentUser(); } catch (e) {}
             const badge = $('pendingOpsBadge');
@@ -3305,6 +3442,11 @@
             // Cargar datos
             await loadMyPlaces();
             renderOverview();
+
+            // [v2.0.39] Eventos: listeners del modal + realtime (dueños y admins;
+            // los listeners usan referencias nombradas, así que re-login no duplica)
+            initEventFormListeners();
+            subscribeEventsRealtime();
 
             // Cargar datos admin si corresponde
             if (userProfile.role === 'admin') {
@@ -3458,7 +3600,7 @@
                 'overview':'Resumen','my-places':'Mis Locales','add-place': editingPlaceId ? 'Editar Local' : 'Agregar Local',
                 'admin-places':'Todos los Locales','admin-subs':'Suscripciones','admin-users':'Usuarios',
                 'admin-log':'Historial de Pagos','admin-collections':'Colecciones','settings':'Configuración',
-                'admin-notifications':'Notificaciones'
+                'admin-notifications':'Notificaciones','events':'Eventos'
             };
             $('panelTitle').textContent = titles[panelId] || 'Panel';
 
@@ -3485,6 +3627,8 @@
             if (panelId === 'admin-collections') renderAdminCollections();
             // [v2.0.31] Notificaciones: cargar y pintar al entrar al panel
             if (panelId === 'admin-notifications') { loadAdminNotifications().then(renderNotificationsAdminTable); }
+            // [v2.0.39] Eventos: cargar y pintar al entrar al panel (dueños y admins)
+            if (panelId === 'events') { loadEvents().then(renderEventsTable); }
             if (panelId === 'settings') renderSettings();
 
             if (window.innerWidth <= 1024) {
@@ -6113,6 +6257,492 @@ function invalidateHomeNotificationsCache() {
         // el cache de datos NO se destruye (offline sigue funcionando).
     } catch (e) { /* sin localStorage no pasa nada */ }
 }
+
+        /* ========================================
+           [v2.0.39] EVENTOS POR LOCAL
+           (sección "Eventos" del popover de Novedades de la home)
+           ======================================== */
+        /* Espejo del bloque de Notificaciones [v2.0.31]: mismos helpers
+           ($/escapeHtml/showToast/handleAuthError/openModal/closeModal),
+           misma tabla admin, mismo modal, misma invalidación de cache de
+           la home. Diferencias de diseño:
+           · El panel lo usan dueños Y admins (no solo admin): cada evento
+             cuelga de un local (place_id) y la RLS can_manage_place()
+             decide quién escribe qué. El dueño ve SOLO los eventos de sus
+             locales; el admin ve todos (filtro por local incluido).
+           · Sin campos de fecha en el formulario: starts_at/ends_at quedan
+             null (visibles siempre que is_active esté marcado); la tabla
+             ya tiene las columnas por si se activan a futuro. */
+
+        let allEvents = [];            // eventos visibles para este usuario (RLS + filtro cliente)
+        let _eventsDashChannel = null; // canal realtime 'events-admin-live'
+        let eventsRealtimeOn = false;
+
+        const EVENT_CATEGORY_META = {
+            musica:      { label: 'Música',       icon: 'fa-music',           color: 'var(--secondary)' },
+            gastronomia: { label: 'Gastronomía',  icon: 'fa-utensils',        color: 'var(--amber)' },
+            cultura:     { label: 'Cultura',     icon: 'fa-palette',         color: 'var(--pink, #ec4899)' },
+            deportes:    { label: 'Deportes',    icon: 'fa-futbol',           color: 'var(--green)' },
+            talleres:    { label: 'Talleres',    icon: 'fa-chalkboard-user', color: 'var(--accent)' },
+            promociones: { label: 'Promociones',  icon: 'fa-tags',            color: 'var(--amber)' },
+            otros:       { label: 'Otros',        icon: 'fa-calendar-days',   color: 'var(--muted)' }
+        };
+        const EVENT_CATEGORIES = ['musica','gastronomia','cultura','deportes','talleres','promociones','otros'];
+
+        /* IDs de los locales que ESTE usuario puede gestionar (aproximación
+           cliente de can_manage_place): myPlaces trae solo los propios para
+           un dueño y TODOS para el admin (ver loadMyPlaces). */
+        function myManagedPlaceIds() {
+            return new Set(myPlaces.map(p => String(p.id)));
+        }
+
+        /* Nombre del local (myPlaces primero; fallback allPlaces). */
+        function eventPlaceName(placeId) {
+            const pl = myPlaces.find(p => String(p.id) === String(placeId)) ||
+                       allPlaces.find(p => String(p.id) === String(placeId));
+            return pl ? (pl.name || 'Sin nombre') : 'Local no disponible';
+        }
+
+        /* Estado (columna "Estado"), mismo criterio que notifAdminStatus. */
+        function eventAdminStatus(ev) {
+            const now = Date.now();
+            if (!ev.is_active) return { key: 'inactive', label: 'Inactivo', badge: 'status-draft' };
+            const start = ev.starts_at ? new Date(ev.starts_at).getTime() : null;
+            const end = ev.ends_at ? new Date(ev.ends_at).getTime() : null;
+            if (start && start > now) return { key: 'scheduled', label: 'Programado', badge: 'status-pending' };
+            if (end && end <= now) return { key: 'expired', label: 'Expirado', badge: 'status-draft' };
+            return { key: 'active', label: 'Activo', badge: 'status-published' };
+        }
+
+        /* Badge de categoría (mismo idiom que notifAdminTypeBadge). */
+        function eventCategoryBadge(category) {
+            const m = EVENT_CATEGORY_META[category] || EVENT_CATEGORY_META.otros;
+            return '<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:100px;font-size:0.72rem;font-weight:700;color:' + m.color + ';background:color-mix(in srgb,' + m.color + ' 12%,transparent);border:1px solid color-mix(in srgb,' + m.color + ' 30%,transparent)">' +
+                '<i aria-hidden="true" class="fas ' + m.icon + '" style="font-size:0.65rem"></i>' + escapeHtml(m.label) + '</span>';
+        }
+
+        /* Carga los eventos. La RLS ya limita lo que devuelve Supabase:
+           · dueño → TODOS los eventos de SUS locales (policy "owner or
+             admin write events", FOR ALL incluye SELECT) + los públicos
+             activos en ventana (policy de lectura).
+           · admin → todos los de todos los locales.
+           A un dueño le filtramos en cliente los públicos ajenos, para
+           que la tabla muestre solo lo suyo ("Dueño ve solo sus
+           locales"). El admin los ve todos. */
+        async function loadEvents() {
+            if (!currentUser) { allEvents = []; return; }
+            // Asegura el listado de locales gestionables (tolerante a fallo;
+            // en el login normal ya cargó con enterDashboard → loadMyPlaces).
+            if (!myPlaces.length) {
+                try { await loadMyPlaces(); } catch (e) { console.warn('loadEvents: loadMyPlaces falló:', e); }
+            }
+            try {
+                const { data, error } = await sb.from('events')
+                    .select('*')
+                    .order('created_at', { ascending: false });
+                if (error) { console.warn('Error cargando eventos:', error); return; }
+                let rows = data || [];
+                if (!isAdmin()) {
+                    const mine = myManagedPlaceIds();
+                    rows = rows.filter(ev => mine.has(String(ev.place_id)));
+                }
+                allEvents = rows;
+            } catch (e) {
+                console.warn('Error inesperado cargando eventos:', e);
+            }
+        }
+
+        /* Filtros de la tabla (mismo patrón que getFilteredPlaces). */
+        function getFilteredEvents() {
+            let list = [...allEvents];
+            const search = (($('eventsSearch') || {}).value || '').toLowerCase();
+            const cat = ($('eventsCatFilter') || {}).value || '';
+            const place = ($('eventsPlaceFilter') || {}).value || '';
+            if (search) {
+                list = list.filter(ev =>
+                    ((ev.title || '') + ' ' + (ev.description || '') + ' ' + eventPlaceName(ev.place_id))
+                        .toLowerCase().includes(search));
+            }
+            if (cat) list = list.filter(ev => ev.category === cat);
+            if (place) list = list.filter(ev => String(ev.place_id) === String(place));
+            return list;
+        }
+
+        window.filterEvents = function() { renderEventsTable(); };
+
+        /* Pinta la tabla + stats + badge del sidebar (espejo de
+           renderNotificationsAdminTable con filtros de renderAdminPlaces). */
+        function renderEventsTable() {
+            const body = $('eventsBody');
+            const empty = $('eventsEmpty');
+            if (!body) return;
+
+            const total = allEvents.length;
+            const activeWindow = allEvents.filter(ev => eventAdminStatus(ev).key === 'active').length;
+            const inactive = allEvents.filter(ev => eventAdminStatus(ev).key === 'inactive').length;
+
+            const stats = $('eventsStats');
+            if (stats) {
+                stats.innerHTML =
+                    '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(139,92,246,0.12);color:var(--accent)"><i aria-hidden="true" class="fas fa-calendar-days"></i></div><div><div class="admin-quick-stat-value">' + total + '</div><div class="admin-quick-stat-label">Total</div></div></div>' +
+                    '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(34,197,94,0.12);color:var(--green)"><i aria-hidden="true" class="fas fa-check"></i></div><div><div class="admin-quick-stat-value">' + activeWindow + '</div><div class="admin-quick-stat-label">Activos ahora</div></div></div>' +
+                    '<div class="admin-quick-stat"><div class="admin-quick-stat-icon" style="background:rgba(239,68,68,0.12);color:#ef4444"><i aria-hidden="true" class="fas fa-toggle-off"></i></div><div><div class="admin-quick-stat-value">' + inactive + '</div><div class="admin-quick-stat-label">Inactivos</div></div></div>';
+            }
+
+            // Badge del sidebar: eventos activos en ventana
+            const badge = $('eventsCount');
+            if (badge) badge.textContent = String(activeWindow);
+
+            // Opciones del filtro por local (conserva la selección actual)
+            const placeSel = $('eventsPlaceFilter');
+            if (placeSel) {
+                const cur = placeSel.value;
+                placeSel.innerHTML = '<option value="">Todos los locales</option>' +
+                    myPlaces.map(p => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name || 'Sin nombre') + '</option>').join('');
+                placeSel.value = cur;
+            }
+
+            // Subtítulo según rol (el dueño solo ve los suyos)
+            const sub = $('eventsSubtitle');
+            if (sub) sub.textContent = isAdmin()
+                ? 'Eventos de todos los locales que aparecen en la sección Eventos de Novedades en la página principal'
+                : 'Eventos de tus locales que aparecen en la sección Eventos de Novedades en la página principal';
+
+            const list = getFilteredEvents();
+
+            if (total === 0) {
+                body.innerHTML = '';
+                if (empty) {
+                    $('eventsEmptyText').textContent = 'Crea el primer evento para que aparezca en la sección Eventos de Novedades de la home.';
+                    empty.style.display = 'block';
+                }
+                return;
+            }
+            if (list.length === 0) {
+                body.innerHTML = '';
+                if (empty) {
+                    $('eventsEmptyText').textContent = 'No se encontraron eventos con estos filtros.';
+                    empty.style.display = 'block';
+                }
+                return;
+            }
+            if (empty) empty.style.display = 'none';
+
+            body.innerHTML = list.map(ev => {
+                // [F-3.1] XSS: escapar TODO lo que viene de la DB.
+                const safeId = escapeHtml(ev.id);
+                const safeTitle = escapeHtml(ev.title || '');
+                const safeDesc = escapeHtml(ev.description || '');
+                const safePlace = escapeHtml(eventPlaceName(ev.place_id));
+                const st = eventAdminStatus(ev);
+                const img = ev.image_url
+                    ? '<img src="' + escapeHtml(ev.image_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'" style="width:36px;height:36px;border-radius:10px;object-fit:cover;flex-shrink:0">'
+                    : '<div style="width:36px;height:36px;border-radius:10px;background:rgba(6,182,212,0.12);color:var(--secondary);display:flex;align-items:center;justify-content:center;flex-shrink:0"><i aria-hidden="true" class="fas fa-calendar-days"></i></div>';
+                return '<tr>' +
+                    '<td><div style="display:flex;align-items:center;gap:10px">' + img +
+                        '<div style="min-width:0"><div style="font-weight:600">' + safeTitle + '</div>' +
+                        '<div style="font-size:0.72rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px">' + safeDesc + '</div></div></div></td>' +
+                    '<td>' + eventCategoryBadge(ev.category) + '</td>' +
+                    '<td style="font-size:0.85rem">' + safePlace + '</td>' +
+                    '<td><span class="status-badge ' + st.badge + '">' + st.label + '</span>' +
+                        (ev.is_active && st.key !== 'active' ? '<div style="font-size:0.65rem;color:var(--muted);margin-top:3px">activado pero fuera de ventana</div>' : '') + '</td>' +
+                    '<td style="font-size:0.75rem;color:var(--muted);white-space:nowrap">' + formatDate(ev.created_at) + '</td>' +
+                    '<td><div class="actions-cell">' +
+                        '<button class="btn-admin btn-sm" aria-label="Editar evento ' + safeTitle + '" onclick="openEventForm(\'' + safeId + '\')" title="Editar"><i aria-hidden="true" class="fas fa-edit"></i></button>' +
+                        '<button class="' + (ev.is_active ? 'btn-success' : 'btn-secondary') + ' btn-sm" aria-label="' + (ev.is_active ? 'Desactivar' : 'Activar') + ' evento ' + safeTitle + '" onclick="toggleEventActive(\'' + safeId + '\')" title="' + (ev.is_active ? 'Desactivar' : 'Activar') + '"><i aria-hidden="true" class="fas fa-' + (ev.is_active ? 'toggle-on' : 'toggle-off') + '"></i></button>' +
+                        '<button class="btn-danger btn-sm" aria-label="Eliminar evento ' + safeTitle + '" onclick="deleteEvent(\'' + safeId + '\')" title="Eliminar"><i aria-hidden="true" class="fas fa-trash"></i></button>' +
+                    '</div></td>' +
+                '</tr>';
+            }).join('');
+        }
+
+        /* ========================================
+           EVENTOS — modal (crear/editar)
+           ======================================== */
+        /* openEventForm(id?) — sin id abre vacío para crear; con id precarga
+           el evento para editar. El select de Local se llena con los locales
+           que el usuario puede gestionar (myPlaces: propios para dueño,
+           todos para admin). */
+        window.openEventForm = async function(id) {
+            if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
+
+            // Asegurar locales gestionables antes de llenar el select
+            if (!myPlaces.length) {
+                try { await loadMyPlaces(); } catch (e) {}
+            }
+            if (!myPlaces.length) {
+                showToast('Necesitas al menos un local para crear un evento', true);
+                return;
+            }
+
+            const ev = id ? allEvents.find(x => x.id === id) : null;
+
+            $('eventModalTitle').textContent = ev ? 'Editar evento' : 'Nuevo evento';
+            $('eventEditId').value = ev ? ev.id : '';
+            $('ev-place').innerHTML = '<option value="">Seleccionar un local...</option>' +
+                myPlaces.map(p => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name || 'Sin nombre') + '</option>').join('');
+            $('ev-place').value = ev ? ev.place_id : '';
+            $('ev-title').value = ev ? (ev.title || '') : '';
+            $('ev-description').value = ev ? (ev.description || '') : '';
+            $('ev-category').value = ev && EVENT_CATEGORIES.includes(ev.category) ? ev.category : 'otros';
+            $('ev-price').value = ev ? (ev.price_text || '') : '';
+            $('ev-tags').value = ev && Array.isArray(ev.tags) ? ev.tags.join(', ') : '';
+            $('ev-image-url').value = ev ? (ev.image_url || '') : '';
+            $('ev-is-active').checked = ev ? !!ev.is_active : true;
+
+            updateEventCharCounters();
+            updateEventImagePreview();
+            openModal('eventModal');
+            setTimeout(() => { try { $('ev-title').focus(); } catch (e) {} }, 60);
+        };
+
+        /* Contadores de caracteres en vivo (título 120 / descripción 1000). */
+        function updateEventCharCounters() {
+            const t = $('ev-title'), b = $('ev-description');
+            if (t) $('ev-title-count').textContent = String(t.value.length);
+            if (b) $('ev-description-count').textContent = String(b.value.length);
+        }
+
+        /* Preview de la imagen del formulario (URL o subida). */
+        function updateEventImagePreview() {
+            const input = $('ev-image-url');
+            const preview = $('ev-image-preview');
+            if (!input || !preview) return;
+            const raw = (input.value || '').trim();
+            if (/^https?:\/\//i.test(raw)) {
+                preview.innerHTML = '<img src="' + escapeHtml(raw) + '" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode(\'?\'))" style="width:100%;height:100%;object-fit:cover">';
+            } else {
+                preview.innerHTML = '<i class="fas fa-image"></i>';
+            }
+        }
+
+        /* Sube la imagen elegida al bucket 'place-images' (el mismo de los
+           locales, mismo patrón que savePlace: ruta por usuario) y rellena
+           el campo URL con la URL pública. Reintento único tras refresh de
+           sesión (handleAuthError). */
+        window.uploadEventImage = async function(input) {
+            const file = input && input.files && input.files[0];
+            if (!file) return;
+            if (file.size > 4 * 1024 * 1024) {
+                showToast('La imagen no puede pesar más de 4 MB', true);
+                input.value = '';
+                return;
+            }
+            const btn = $('ev-image-btn');
+            const original = btn ? btn.innerHTML : '';
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i aria-hidden="true" class="fas fa-spinner fa-spin"></i>'; }
+            try {
+                const ext = ((file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg').substring(0, 5);
+                const path = currentUser.id + '/events/' + Date.now() + '.' + ext;
+                let upData = null, upErr = null;
+                ({ data: upData, error: upErr } = await sb.storage.from('place-images')
+                    .upload(path, file, { cacheControl: '3600', upsert: false }));
+                if (upErr) {
+                    // [F-5.6] Si error de auth, intentar refresh y reintentar una vez
+                    if (await handleAuthError(upErr)) {
+                        const r = await sb.storage.from('place-images')
+                            .upload(path, file, { cacheControl: '3600', upsert: false });
+                        if (r.error) throw r.error;
+                        upData = r.data;
+                    } else {
+                        throw upErr;
+                    }
+                }
+                const { data: urlData } = sb.storage.from('place-images').getPublicUrl(upData.path);
+                if (urlData && urlData.publicUrl) {
+                    $('ev-image-url').value = urlData.publicUrl;
+                    updateEventImagePreview();
+                    showToast('Imagen subida');
+                }
+            } catch (err) {
+                console.warn('Error subiendo imagen del evento:', err);
+                showToast('No se pudo subir la imagen: ' + (err.message || err), true);
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerHTML = original; }
+                input.value = '';
+            }
+        };
+
+        /* Listeners del modal (instalados una sola vez en el init; las
+           referencias nombradas evitan duplicados tras re-login). */
+        function initEventFormListeners() {
+            const t = $('ev-title'), b = $('ev-description'), i = $('ev-image-url');
+            if (t) t.addEventListener('input', updateEventCharCounters);
+            if (b) b.addEventListener('input', updateEventCharCounters);
+            if (i) i.addEventListener('input', updateEventImagePreview);
+        }
+
+        /* ========================================
+           EVENTOS — guardar (crear/editar)
+           ======================================== */
+        window.saveEvent = async function() {
+            if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
+
+            const editId = $('eventEditId').value;
+            const placeId = $('ev-place').value;
+            const title = $('ev-title').value.trim();
+            const description = $('ev-description').value.trim();
+            const category = EVENT_CATEGORIES.includes($('ev-category').value) ? $('ev-category').value : 'otros';
+            const priceText = $('ev-price').value.trim();
+            const imageUrl = $('ev-image-url').value.trim();
+            const isActive = $('ev-is-active').checked;
+            // Etiquetas: coma → text[] (trim, sin vacías, sin repetidas, max 10)
+            const tags = Array.from(new Set(
+                $('ev-tags').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+            )).slice(0, 10);
+
+            // Validaciones (los CHECK de la DB son la última barrera)
+            if (!placeId) { showToast('Elige el local del evento', true); return; }
+            if (!title) { showToast('El título es obligatorio', true); return; }
+            if (title.length > 120) { showToast('El título no puede pasar de 120 caracteres', true); return; }
+            if (!description) { showToast('La descripción es obligatoria', true); return; }
+            if (description.length > 1000) { showToast('La descripción no puede pasar de 1000 caracteres', true); return; }
+            if (imageUrl && !/^https?:\/\//i.test(imageUrl)) { showToast('La URL de la imagen debe empezar por http:// o https://', true); return; }
+            // Local gestionable (defensa en cliente; la RLS can_manage_place
+            // es la barrera real en el servidor)
+            if (!myManagedPlaceIds().has(String(placeId))) {
+                showToast('No puedes gestionar eventos de ese local', true);
+                return;
+            }
+
+            // Botón en "guardando..." para evitar doble submit
+            const saveBtn = document.querySelector('#eventModal .btn-primary');
+            const originalHtml = saveBtn ? saveBtn.innerHTML : '';
+            if (saveBtn) { saveBtn.disabled = true; saveBtn.innerHTML = '<i aria-hidden="true" class="fas fa-spinner fa-spin"></i> Guardando…'; }
+
+            try {
+                const payload = {
+                    place_id: placeId, title, description, category,
+                    price_text: priceText || null,
+                    image_url: imageUrl || null,
+                    tags, is_active: isActive
+                    // starts_at/ends_at NO van en el formulario: quedan como estén
+                    // (null en la práctica) — updated_at lo pone trg_events_updated_at
+                };
+                let error;
+                if (editId) {
+                    ({ error } = await sb.from('events').update(payload).eq('id', editId));
+                } else {
+                    ({ error } = await sb.from('events').insert(
+                        Object.assign({ created_by: currentUser.id }, payload)));
+                }
+                if (error) {
+                    showToast('Error: ' + error.message, true);
+                    if (typeof handleAuthError === 'function') await handleAuthError(error, () => saveEvent());
+                    return;
+                }
+                showToast(editId ? 'Evento actualizado' : 'Evento creado');
+                closeModal('eventModal');
+                await loadEvents();
+                renderEventsTable();
+                // Invalidar el cache de la home en ESTE navegador para verla al instante
+                invalidateHomeEventsCache();
+            } catch (err) {
+                console.warn('Error inesperado guardando evento:', err);
+                showToast('Error inesperado al guardar. Revisa tu conexión.', true);
+            } finally {
+                if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = originalHtml; }
+            }
+        };
+
+        /* ========================================
+           EVENTOS — eliminar / toggle activo
+           ======================================== */
+        window.deleteEvent = async function(id) {
+            if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
+            const ev = allEvents.find(x => x.id === id);
+            if (!ev) return;
+            // Confirmación nativa (mismo patrón que deleteNotification;
+            // el dashboard no carga SweetAlert2).
+            if (!confirm('Eliminar el evento "' + ev.title + '" de "' + eventPlaceName(ev.place_id) + '"? Esta acción no se puede deshacer.')) return;
+
+            const { error } = await sb.from('events').delete().eq('id', id);
+            if (error) {
+                showToast('Error: ' + error.message, true);
+                if (typeof handleAuthError === 'function') await handleAuthError(error, () => deleteEvent(id));
+                return;
+            }
+            showToast('Evento eliminado');
+            await loadEvents();
+            renderEventsTable();
+            invalidateHomeEventsCache();
+        };
+
+        window.toggleEventActive = async function(id) {
+            if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
+            const ev = allEvents.find(x => x.id === id);
+            if (!ev) return;
+            const next = !ev.is_active;
+
+            const { error } = await sb.from('events')
+                .update({ is_active: next })
+                .eq('id', id);
+            if (error) {
+                showToast('Error: ' + error.message, true);
+                if (typeof handleAuthError === 'function') await handleAuthError(error, () => toggleEventActive(id));
+                return;
+            }
+            // Actualizar en memoria y re-render en sitio (sin recargar la página)
+            ev.is_active = next;
+            renderEventsTable();
+            showToast(next ? 'Evento activado' : 'Evento desactivado');
+            invalidateHomeEventsCache();
+        };
+
+        /* Invalida el cache de eventos de la home pública en ESTE
+           navegador (mismo truco que invalidateHomeNotificationsCache:
+           escribe la flag 'invalidated' SIN tocar los datos, para que la
+           home refetchee y el cache offline siga intacto si no hay red). */
+        function invalidateHomeEventsCache() {
+            try {
+                var raw = localStorage.getItem('sabormap_events_cache');
+                var current = null;
+                try { current = raw ? JSON.parse(raw) : null; } catch (e2) { current = null; }
+                localStorage.setItem('sabormap_events_cache', JSON.stringify({
+                    savedAt: current && current.savedAt ? current.savedAt : 0,
+                    version: 1,
+                    events: current && Array.isArray(current.events) ? current.events : [],
+                    invalidated: true,
+                    invalidatedAt: Date.now()
+                }));
+                // La home escucha el evento 'storage' → ve 'invalidated' y refetchea;
+                // el cache de datos NO se destruye (offline sigue funcionando).
+            } catch (e) { /* sin localStorage no pasa nada */ }
+        }
+
+        /* ========================================
+           EVENTOS — Realtime
+           ======================================== */
+        /* Si la tabla está publicada en supabase_realtime, cualquier cambio
+           de otro usuario refresca la tabla al instante — pero solo si el
+           panel de Eventos está visible (no molesta en otros paneles).
+           Errores del canal se ignoran en silencio (queda el refresco al
+           entrar al panel, igual que notificaciones). */
+        function subscribeEventsRealtime() {
+            if (!sb || !sb.channel || _eventsDashChannel) return;
+            try {
+                _eventsDashChannel = sb.channel('events-admin-live')
+                    .on('postgres_changes',
+                        { event: '*', schema: 'public', table: 'events' },
+                        function () {
+                            const panel = $('panel-events');
+                            if (!panel || !panel.classList.contains('active')) return;
+                            console.info('[eventos] Realtime: cambio en events, refrescando…');
+                            loadEvents().then(renderEventsTable);
+                        })
+                    .subscribe(function (status) {
+                        if (status === 'SUBSCRIBED') {
+                            eventsRealtimeOn = true;
+                        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                            // Realtime no habilitado en la tabla: seguirá el
+                            // refresco al entrar al panel.
+                            eventsRealtimeOn = false;
+                        }
+                    });
+            } catch (e) {
+                console.warn('[eventos] No se pudo suscribir a Realtime:', e);
+            }
+        }
 
         /* ========================================
            SETTINGS: Renderizar
