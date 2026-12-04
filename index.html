@@ -1497,7 +1497,13 @@
          null-guards, badge con span, visibilitychange offline, CSS del skeleton
          de reseñas, toggle Grilla/Mapa visible, auth-menu sin duplicados,
          removeFav por dataset, enrutado #favoritos/#resenas en mi-sabormap. -->
-    <script src="app.js?v=20261130b"></script>
+    <!-- ★ v2.0.41: cache-buster bumpeado por el AVISO DE NOTIFICACIÓN NUEVA
+         (app.js): toast "Nueva novedad" con botón "Ver" al llegar una tras
+         la carga (1 vez por sesión), pulso/pop del badge, sacudida del FAB y
+         prefijo "(N) " en el título de la pestaña; el badge nace oculto (sin
+         el "3" decorativo). Hereda v2.0.40 (badge = notificaciones sin leer +
+         eventos sin ver) y v2.0.39 (sección "Eventos" conectada a `events`). -->
+    <script src="app.js?v=20261204c"></script>
     <!-- [v2.1.0] auth-menu.js — Auth unificado (popover Entrar/Crear cuenta).
          Carga DESPUÉS de app.js para poder sobrescribir window.updateAuthButton
          con updateAuthUI (pinta botón + popover de forma consistente).
