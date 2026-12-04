@@ -5146,7 +5146,11 @@ function createNovedadesUI() {
     /* Botón disparador (pill con degradado accent→pink) */
     var btn = document.createElement('button');
     btn.id = 'novedadesFab';
-    btn.className = 'novedades-fab has-badge';
+    /* [v2.0.41] El badge nace OCULTO (antes nacía con un "3" decorativo
+       que se ocultaba al cargar el bloque de notificaciones — parecía
+       que "el número sale y desaparece"). El número real lo pintan
+       setNovedadesBadge() / el bloque de notificaciones. */
+    btn.className = 'novedades-fab no-badge';
     /* FIX UI (notif-reg): si al crear el FAB ya hay un modal a pantalla completa
        abierto (deep-link ?place= abre el drawer en DOMContentLoaded, que corre
        ANTES que el listener de esta sección), arrancar ya oculto; el close
@@ -5313,6 +5317,13 @@ function _openNovedades() {
         try { _closeRoulette(); } catch (e) { /* la ruleta se autogestiona */ }
     }
 
+    /* [v2.0.40] Cerrar también el panel de Eventos si estaba abierto
+       (mismo criterio; el panel de eventos ya cierra este menú). */
+    if (typeof _evpanel !== 'undefined' && _evpanel && _evpanel.open &&
+        typeof closeEventsPanel === 'function') {
+        try { closeEventsPanel(); } catch (e) { /* se autogestiona */ }
+    }
+
     _nv.open = true;
     btn.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
@@ -5320,9 +5331,11 @@ function _openNovedades() {
        FAB (contador de no leídas). Al abrir/cerrar el popover lo ajustamos
        en el mismo formato "Novedades: N sin leer"/"Novedades" para que no
        quede un "Cerrar novedades" contradictorio con el badge real. */
-    var _nvCount = (typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0;
+    var _nvCount = (typeof window.__getNovedadesUnreadTotal === 'function')
+        ? window.__getNovedadesUnreadTotal()
+        : ((typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0);
     btn.setAttribute('aria-label', _nvCount > 0
-        ? 'Novedades: ' + _nvCount + ' notificaciones sin leer'
+        ? 'Novedades: ' + _nvCount + ' sin leer'
         : 'Novedades');
     panel.classList.add('open');
     _positionNovedadesMenu();
@@ -5351,9 +5364,11 @@ function closeNovedades() {
     btn.classList.remove('open');
     btn.setAttribute('aria-expanded', 'false');
     /* [B-09] Mismo formato que el módulo de notificaciones (ver _openNovedades). */
-    var _nvCount2 = (typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0;
+    var _nvCount2 = (typeof window.__getNovedadesUnreadTotal === 'function')
+        ? window.__getNovedadesUnreadTotal()
+        : ((typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0);
     btn.setAttribute('aria-label', _nvCount2 > 0
-        ? 'Novedades: ' + _nvCount2 + ' notificaciones sin leer'
+        ? 'Novedades: ' + _nvCount2 + ' sin leer'
         : 'Novedades');
     panel.classList.remove('open');
 
@@ -5412,8 +5427,15 @@ function _nvItems() {
    PLACEHOLDER — aquí conecta la lógica real
    ═══════════════════════════════════════════ */
 function onNovedadesSectionClick(section) {
-    /* SOLO DISEÑO: log + toast + cierre. Sustituye el cuerpo por la lógica
-       real de cada sección cuando la tengas (navegación, fetch, contadores). */
+    /* [v2.0.39] 'eventos' abre el panel público de eventos (bloque EVENTOS
+       al final de este archivo). El resto sigue siendo placeholder:
+       sustituye cada sección cuando tengas su lógica real. */
+    if (section === 'eventos') {
+        closeNovedades();
+        if (typeof openEventsPanel === 'function') openEventsPanel();
+        else if (typeof showToast === 'function') showToast('Próximamente');
+        return;
+    }
     console.log('[novedades] Sección clickeada (placeholder):', section);
     closeNovedades();
     if (typeof showToast === 'function') showToast('Próximamente');
@@ -5435,6 +5457,16 @@ function setNovedadesBadge(n) {
     badge.textContent = n > 99 ? '99+' : String(n);
     fab.classList.add('has-badge');
     fab.classList.remove('no-badge');
+    /* [v2.0.41] Re-disparar la animación pop si el número cambió
+       (animación a none → reflow → restaurar la de la clase). */
+    if (badge.dataset.lastShown !== badge.textContent) {
+        try {
+            badge.style.animation = 'none';
+            void badge.offsetWidth;
+            badge.style.animation = '';
+        } catch (e) { /* la animación es decorativa */ }
+        badge.dataset.lastShown = badge.textContent;
+    }
 }
 
 /* ═══════════════════════════════════════════
@@ -5483,6 +5515,10 @@ window.initNovedades = initNovedades;
        localStorage[sabormap_notifications_read]. Se pinta con
        setNovedadesBadge() (API pública de novedades-seccion.js) y se
        anuncia con aria-live="polite".
+     · [v2.0.41] Aviso de llegada: pop/pulso del badge mientras hay sin
+       leer; toast "Nueva novedad" con botón "Ver" (1 vez por id y
+       sesión) + sacudida del FAB al llegar una nueva tras la carga; y
+       prefijo "(N) " en el título de la pestaña.
      · Lecturas: click en una notificación o "Marcar todas como leídas".
        Abrir el panel NO marca nada. Se persiste en localStorage Y en la
        tabla notification_reads (INSERT best-effort con device_id; si
@@ -5768,8 +5804,13 @@ function updateNotificationsUnreadCount() {
     notificationsUnreadCount = globalNotifications.reduce(
         (acc, n) => acc + (read.has(String(n.id)) ? 0 : 1), 0);
 
-    // Pintar el badge del FAB de Novedades (API pública de novedades-seccion.js)
-    if (typeof setNovedadesBadge === 'function') {
+    // Pintar el badge del FAB de Novedades (API pública de novedades-seccion.js).
+    // [v2.0.40] Con el bloque de EVENTOS activo, el badge es la SUMA de
+    // notificaciones sin leer + eventos sin ver (coordinador de eventos);
+    // sin ese bloque, el comportamiento original queda intacto.
+    if (typeof window.__updateNovedadesBadgeTotal === 'function') {
+        window.__updateNovedadesBadgeTotal();
+    } else if (typeof setNovedadesBadge === 'function') {
         setNovedadesBadge(notificationsUnreadCount);
     }
     // Anunciar el cambio para lectores de pantalla (aria-live polite).
@@ -5780,13 +5821,139 @@ function updateNotificationsUnreadCount() {
             : 'No hay notificaciones sin leer';
     }
     // El aria-label del FAB también refleja el contador (el badge en sí
-    // es aria-hidden: decorativo).
+    // es aria-hidden: decorativo). [v2.0.40] Contador COMBINADO (notificaciones
+    // sin leer + eventos sin ver) si el coordinador de eventos está activo.
     const fab = document.getElementById('novedadesFab');
     if (fab) {
-        fab.setAttribute('aria-label', notificationsUnreadCount > 0
-            ? 'Novedades: ' + notificationsUnreadCount + ' notificaciones sin leer'
+        const _total = (typeof window.__getNovedadesUnreadTotal === 'function')
+            ? window.__getNovedadesUnreadTotal()
+            : notificationsUnreadCount;
+        fab.setAttribute('aria-label', _total > 0
+            ? 'Novedades: ' + _total + ' sin leer'
             : 'Novedades');
     }
+
+    // [v2.0.41] Detectar LLEGADAS nuevas y actualizar el título de la
+    // pestaña (ver _detectNewNotificationArrivals / updateNovedadesTitlePrefix).
+    _detectNewNotificationArrivals(read);
+    updateNovedadesTitlePrefix();
+}
+
+/* ─── [v2.0.41] AVISO DE NOTIFICACIÓN NUEVA ───
+   Reglas:
+   · La primera carga (cache o fetch) absorbe todos los ids SIN toast:
+     el badge con pop + pulso ya es el aviso de "tienes N sin leer".
+   · Las que llegan DESPUÉS (realtime, polling, otra pestaña) y están sin
+     leer → toast "Nueva novedad: {título}" con botón "Ver" (abre el
+     panel), UNA vez por id y sesión (sessionStorage), + sacudida del FAB.
+   · El título de la pestaña lleva el prefijo "(N) " mientras haya sin
+     leer (total combinado con eventos) y vuelve al original al leer.
+   Todo best-effort: si algo falla, quedan badge + aria-live. */
+var _nvFirstLoadDone = false;
+var _nvSeenNotifIds = new Set();
+var _nvToastTimer = 0;
+const NV_TOASTED_KEY = 'sabormap_nv_toasted';
+
+function _getNvToastedIds() {
+    try {
+        const raw = sessionStorage.getItem(NV_TOASTED_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return (Array.isArray(arr) ? arr : []).map(String);
+    } catch (e) { return []; }
+}
+function _addNvToastedId(id) {
+    try {
+        const set = new Set(_getNvToastedIds());
+        set.add(String(id));
+        // Cota: los últimos 400 ids (sessionStorage no es infinito).
+        sessionStorage.setItem(NV_TOASTED_KEY, JSON.stringify(Array.from(set).slice(-400)));
+    } catch (e) { /* sin storage: se puede repetir el toast, no es grave */ }
+}
+
+function _detectNewNotificationArrivals(readSet) {
+    const fresh = [];
+    for (const n of globalNotifications) {
+        const id = String(n.id);
+        if (_nvSeenNotifIds.has(id)) continue;
+        _nvSeenNotifIds.add(id);
+        // ¿Llegada tras la primera carga y sin leer? → avisar.
+        if (_nvFirstLoadDone && !readSet.has(id)) fresh.push(n);
+    }
+    _nvFirstLoadDone = true;
+    if (fresh.length) _announceNewNotifications(fresh);
+}
+
+function _announceNewNotifications(items) {
+    try {
+        const toasted = new Set(_getNvToastedIds());
+        const pending = items.filter(n => !toasted.has(String(n.id)));
+        if (!pending.length) return;
+        pending.forEach(n => _addNvToastedId(n.id));
+        showNovedadesToast(pending[0], pending.length - 1);
+        // Sacudida del FAB (solo si el usuario no pidió reducir movimiento).
+        const fab = document.getElementById('novedadesFab');
+        const reduce = window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (fab && !reduce) {
+            fab.classList.remove('nv-fab-shake');
+            void fab.offsetWidth;
+            fab.classList.add('nv-fab-shake');
+        }
+    } catch (e) { console.warn('[notif] aviso de novedad nueva:', e); }
+}
+
+function showNovedadesToast(first, extra) {
+    let t = document.getElementById('nvNewToast');
+    if (!t) {
+        t = document.createElement('div');
+        t.id = 'nvNewToast';
+        t.setAttribute('role', 'status');
+        t.setAttribute('aria-live', 'polite');
+        t.innerHTML =
+            '<span class="nv-toast-ico" aria-hidden="true"><i class="fas fa-bullhorn"></i></span>' +
+            '<span class="nv-toast-body">' +
+                '<span class="nv-toast-kicker">Nueva novedad</span>' +
+                '<span class="nv-toast-title"></span>' +
+            '</span>' +
+            '<button type="button" class="nv-toast-view">Ver</button>' +
+            '<button type="button" class="nv-toast-x" aria-label="Cerrar aviso">&times;</button>';
+        document.body.appendChild(t);
+        t.querySelector('.nv-toast-view').addEventListener('click', function () {
+            hideNovedadesToast();
+            if (typeof openNotificationsPanel === 'function') openNotificationsPanel();
+        });
+        t.querySelector('.nv-toast-x').addEventListener('click', hideNovedadesToast);
+    }
+    const titleEl = t.querySelector('.nv-toast-title');
+    if (titleEl) {
+        // textContent: sin riesgo de HTML inyectado.
+        titleEl.textContent = String(first.title || 'Échale un ojo a las novedades');
+        if (extra > 0) titleEl.textContent += ' (y ' + extra + ' más)';
+    }
+    t.classList.add('show');
+    if (_nvToastTimer) clearTimeout(_nvToastTimer);
+    _nvToastTimer = setTimeout(hideNovedadesToast, 6500);
+}
+function hideNovedadesToast() {
+    const t = document.getElementById('nvNewToast');
+    if (t) t.classList.remove('show');
+    if (_nvToastTimer) { clearTimeout(_nvToastTimer); _nvToastTimer = 0; }
+}
+
+var _nvTitleBase = null;
+function updateNovedadesTitlePrefix() {
+    try {
+        if (_nvTitleBase === null) {
+            _nvTitleBase = document.title.replace(/^\(\d+\)\s*/, '');
+        }
+        var total = (typeof getNovedadesUnreadTotal === 'function')
+            ? getNovedadesUnreadTotal()
+            : ((typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0);
+        var want = total > 0 ? '(' + total + ') ' : '';
+        if (document.title !== want + _nvTitleBase) {
+            document.title = want + _nvTitleBase;
+        }
+    } catch (e) { /* el título nunca debe romper la app */ }
 }
 
 /* ═════════════════════════════════
@@ -5963,6 +6130,9 @@ function openNotificationsPanel() {
     // Cerrar el popover de Novedades si estaba abierto (una cosa a la vez;
     // closeNovedades es idempotente y viene de novedades-seccion.js).
     if (typeof closeNovedades === 'function') { try { closeNovedades(); } catch (e) {} }
+    // [v2.0.40] Cerrar también el panel de Eventos (mismo criterio: solo un
+    // panel flotante a la vez; el de eventos ya nos cierra a nosotros).
+    if (typeof closeEventsPanel === 'function') { try { closeEventsPanel(); } catch (e) {} }
 
     let panel = document.getElementById('notifPanel');
     if (!panel) { createNotificationsPanelDOM(); panel = document.getElementById('notifPanel'); }
@@ -6404,9 +6574,93 @@ function injectNotificationStyles() {
             .notif-item { padding: 13px 12px; }
         }
 
+        /* ── [v2.0.41] Aviso de novedad nueva: pop/pulso del badge,
+           sacudida del FAB y toast con botón "Ver" ── */
+        @keyframes nvBadgePop {
+            0% { transform: scale(0); }
+            60% { transform: scale(1.3); }
+            100% { transform: scale(1); }
+        }
+        @keyframes nvBadgePulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.16); }
+        }
+        .novedades-fab.has-badge .novedades-badge {
+            animation: nvBadgePop 320ms ease, nvBadgePulse 2.6s ease-in-out 320ms infinite;
+        }
+        @keyframes nvFabShake {
+            0%, 100% { transform: translateX(0); }
+            20% { transform: translateX(-4px); }
+            40% { transform: translateX(4px); }
+            60% { transform: translateX(-3px); }
+            80% { transform: translateX(3px); }
+        }
+        .novedades-fab.nv-fab-shake { animation: nvFabShake 550ms ease; }
+
+        #nvNewToast {
+            position: fixed;
+            right: 16px;
+            bottom: 150px;
+            z-index: 9003;
+            display: none;
+            align-items: center;
+            gap: 10px;
+            max-width: min(340px, calc(100vw - 32px));
+            padding: 10px 12px;
+            border-radius: 14px;
+            background: var(--surface, #1e293b);
+            color: var(--text, #f1f5f9);
+            border: 1px solid var(--border, rgba(255,255,255,.14));
+            box-shadow: 0 12px 32px rgba(0,0,0,.35);
+            font-family: inherit;
+            font-size: 13px;
+            line-height: 1.35;
+        }
+        #nvNewToast.show { display: flex; animation: nvToastIn 300ms ease; }
+        @keyframes nvToastIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        [data-theme="light"] #nvNewToast {
+            background: #ffffff;
+            color: #1f2937;
+            border-color: #e5e7eb;
+            box-shadow: 0 12px 28px rgba(0,0,0,.14);
+        }
+        #nvNewToast .nv-toast-ico {
+            flex: 0 0 34px; width: 34px; height: 34px; border-radius: 10px;
+            display: inline-flex; align-items: center; justify-content: center;
+            background: var(--accent, #8b5cf6); color: #fff; font-size: 14px;
+        }
+        #nvNewToast .nv-toast-body { flex: 1; min-width: 0; }
+        #nvNewToast .nv-toast-kicker {
+            display: block; font-size: 10.5px; letter-spacing: .4px;
+            text-transform: uppercase; color: var(--muted, #94a3b8); margin-bottom: 2px;
+        }
+        #nvNewToast .nv-toast-title {
+            display: block; font-weight: 600; overflow: hidden;
+            text-overflow: ellipsis; white-space: nowrap;
+        }
+        #nvNewToast .nv-toast-view {
+            flex: 0 0 auto; border: 0; cursor: pointer; font: inherit;
+            font-weight: 600; padding: 10px 12px; border-radius: 10px;
+            min-height: 44px;   /* objetivo táctil (convención de la app) */
+            background: var(--accent, #8b5cf6); color: #fff;
+        }
+        #nvNewToast .nv-toast-x {
+            flex: 0 0 auto; border: 0; background: transparent; cursor: pointer;
+            color: var(--muted, #94a3b8); font-size: 16px; line-height: 1;
+            min-width: 44px; min-height: 44px;   /* objetivo táctil */
+        }
+        @media (max-width: 768px) {
+            #nvNewToast { left: 16px; right: 16px; bottom: 152px; max-width: none; }
+        }
+
         /* Sin animaciones si el usuario lo pide */
         @media (prefers-reduced-motion: reduce) {
-            .notif-panel, .notif-item, .notif-skeleton {
+            .notif-panel, .notif-item, .notif-skeleton,
+            .novedades-fab.has-badge .novedades-badge,
+            .novedades-fab.nv-fab-shake, #nvNewToast.show {
                 animation: none !important;
                 transition: none !important;
             }
@@ -6604,3 +6858,988 @@ window.markAllNotificationsRead = markAllNotificationsRead;
 window.loadNotificationsFromSupabase = loadNotificationsFromSupabase;
 
 /* ═════════════════════════════ FIN NOTIFICACIONES GLOBALES ═════════════════════════════════ */
+
+
+/* ═════════════════════════════════════ EVENTOS POR LOCAL ═════════════════════════════════════ */
+/* ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+   [v2.0.39 / v2.0.40] EVENTOS POR LOCAL — Supabase (proyecto principal)
+   ─────────────────────────────────────────────────────────────────────────────────────────────────
+   Conecta la sección "Eventos" del popover de Novedades (#novedadesFab,
+   onNovedadesSectionClick('eventos')) con la tabla `events` del proyecto
+   principal (cfmqwnfimpfuivqmsxju, el mismo de places). Los dueños y el
+   admin las gestionan desde dashboard.html (panel Eventos).
+
+   Espejo exacto del bloque NOTIFICACIONES GLOBALES de arriba:
+     · loadEventsFromSupabase() — SELECT con reintentos (backoff
+       300/900/2700 ms) + cache en localStorage (offline-first,
+       key sabormap_events_cache).
+     · La RLS ya limita el anon a eventos activos en ventana; pedimos
+       is_active=true y filtramos starts/ends en el cliente por si el
+       navegador tuviera una sesión autenticada (defensivo, igual que
+       notificaciones).
+     · El nombre del local llega embebido (places(name)); el link al
+       drawer se resuelve contra staticPlaces (mapDbPlaceToPublic
+       conserva el id uuid), que ya tiene los locales publicados.
+     · Realtime: canal 'events-live' sobre postgres_changes. Si Realtime
+       no está habilitado en la tabla, subscribe() recibe CHANNEL_ERROR/
+       TIMED_OUT y no pasa nada: queda el polling.
+     · Polling: visibilitychange con >5 min oculta + intervalo de 5 min
+       (solo si la pestaña está visible).
+
+   Este bloque es AUTOCONTENIDO: se pega al final de app.js y se arrastra
+   solo (mismo patrón que la ruleta, novedades y notificaciones). No toca
+   el DOMContentLoaded principal. Las funciones del resto de app.js se
+   referencian con typeof para no romper nada si algo no cargó.
+   ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ─── Estado global ─── */
+let globalEvents = [];              // eventos activos (ventana vigente)
+let eventsLoaded = false;           // true tras el primer fetch/cache exitoso
+let eventsLoading = false;          // evita fetchs concurrentes
+let eventsRealtimeOn = false;       // canal realtime suscrito con éxito
+
+const EVENTS_CACHE_KEY = 'sabormap_events_cache';
+const EVENTS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días (mismo criterio que places/notificaciones)
+const EVENTS_POLL_MS = 5 * 60 * 1000;                // polling de respaldo: 5 min
+
+/* ─── [v2.0.40] Contador del FAB ("eventos sin ver") ───
+   El badge de Novedades pasa a ser la SUMA de notificaciones sin leer
+   (bloque de notificaciones) + eventos nunca vistos por ESTE navegador
+   (localStorage, igual que las lecturas de notificaciones: un
+   dispositivo nuevo cuenta todo como nuevo). El bloque de notificaciones
+   pinta el badge combinado vía window.__updateNovedadesBadgeTotal(). */
+let eventsNewCount = 0;        // eventos con created_at > _eventsSeenAt
+let _eventsSeenAt = 0;        // timestamp del último vistazo a la lista
+const EVENTS_SEEN_KEY = 'sabormap_events_seen_at';
+
+function _loadEventsSeenAt() {
+    try {
+        var raw = localStorage.getItem(EVENTS_SEEN_KEY);
+        var n = raw ? parseInt(raw, 10) : 0;
+        _eventsSeenAt = (!isNaN(n) && n > 0) ? n : 0;
+    } catch (e) { _eventsSeenAt = 0; }
+}
+function _saveEventsSeenAt(ts) {
+    try { localStorage.setItem(EVENTS_SEEN_KEY, String(ts)); } catch (e) { /* sin storage no pasa nada */ }
+}
+function _computeEventsNewCount() {
+    if (!globalEvents.length) return 0;
+    return globalEvents.filter(function (ev) {
+        var t = (ev && ev.created_at) ? new Date(ev.created_at).getTime() : 0;
+        return t > _eventsSeenAt;
+    }).length;
+}
+/* Abrir el panel = ver los eventos → su parte del contador baja a cero.
+   Filosofía distinta al panel de notificaciones (que no marca nada al
+   abrir y usa "Marcar todas"), pero es lo esperado de un contador de
+   sección: lo abres → queda visto. */
+function _markEventsSeen() {
+    _eventsSeenAt = Date.now();
+    _saveEventsSeenAt(_eventsSeenAt);
+    eventsNewCount = 0; // todo lo conocido ya está visto por definición
+    updateNovedadesBadgeTotal();
+}
+function getNovedadesUnreadTotal() {
+    var notif = (typeof notificationsUnreadCount === 'number') ? notificationsUnreadCount : 0;
+    return notif + eventsNewCount;
+}
+/* Coordinador del badge: SUMA notificaciones sin leer + eventos sin ver,
+   pinta el badge y el aria-label del FAB. Lo llama el bloque de
+   notificaciones y este bloque tras cada carga / al abrir el panel. */
+function updateNovedadesBadgeTotal() {
+    var total = getNovedadesUnreadTotal();
+    if (typeof setNovedadesBadge === 'function') {
+        try { setNovedadesBadge(total); } catch (e) {}
+    }
+    var fab = document.getElementById('novedadesFab');
+    if (fab) {
+        fab.setAttribute('aria-label', total > 0
+            ? 'Novedades: ' + total + ' sin leer'
+            : 'Novedades');
+    }
+    // [v2.0.41] Prefijo "(N) " del título de la pestaña (total combinado).
+    if (typeof updateNovedadesTitlePrefix === 'function') {
+        try { updateNovedadesTitlePrefix(); } catch (e) {}
+    }
+}
+window.__updateNovedadesBadgeTotal = updateNovedadesBadgeTotal;
+window.__getNovedadesUnreadTotal = getNovedadesUnreadTotal;
+
+/* Metadatos por categoría (icono FA + color CSS + etiqueta del badge).
+   Mismas 7 categorías que el enum events_category_chk de eventos.sql. */
+const EVENT_CATEGORY_META = {
+    musica:      { label: 'Música',      icon: 'fa-music',           color: 'var(--secondary, #06b6d4)' },
+    gastronomia:  { label: 'Gastronomía', icon: 'fa-utensils',        color: 'var(--amber, #f59e0b)' },
+    cultura:      { label: 'Cultura',    icon: 'fa-palette',         color: 'var(--pink, #ec4899)' },
+    deportes:    { label: 'Deportes',    icon: 'fa-futbol',           color: 'var(--green, #22c55e)' },
+    talleres:    { label: 'Talleres',    icon: 'fa-chalkboard-user', color: 'var(--accent, #8b5cf6)' },
+    promociones: { label: 'Promos',      icon: 'fa-tags',            color: 'var(--amber, #f59e0b)' },
+    otros:       { label: 'Otros',       icon: 'fa-calendar-days',   color: 'var(--muted, #94a3b8)' }
+};
+
+/* Estado interno del panel (abierto/cerrado + refs). */
+var _evpanel = { open: false, lastFocused: null, pollTimer: 0, visibleTS: Date.now() };
+
+/* ─── Sanitización (reusa los helpers globales de app.js si existen;
+       fallbacks locales para que el bloque sea autocontenido) ─── */
+function _evEsc(s) {
+    if (typeof escapeHtmlLight === 'function') return escapeHtmlLight(s);
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function _evEscAttr(s) {
+    if (typeof escAttr === 'function') return escAttr(s);
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/* Local de un evento: nombre (del embed places(name), del place_name
+   aplanado que guarda el cache, o de staticPlaces) y flag de si se puede
+   abrir el drawer (solo si el local está cargado en la home). */
+function _evPlaceInfo(ev) {
+    var name = '';
+    if (ev.places && ev.places.name) name = String(ev.places.name);
+    if (!name && ev.place_name) name = String(ev.place_name);
+    if (!name && typeof staticPlaces !== 'undefined' && Array.isArray(staticPlaces)) {
+        var pl = staticPlaces.find(function (p) { return String(p.id) === String(ev.place_id); });
+        if (pl && pl.name) name = String(pl.name);
+    }
+    var openable = false;
+    if (typeof staticPlaces !== 'undefined' && Array.isArray(staticPlaces)) {
+        openable = staticPlaces.some(function (p) { return String(p.id) === String(ev.place_id); });
+    }
+    return { name: name || 'Local no disponible', openable: openable };
+}
+
+/* ═════════════════════════════════
+   CACHE (localStorage, offline-first)
+   ═════════════════════════════════ */
+function loadCachedEvents() {
+    try {
+        const raw = localStorage.getItem(EVENTS_CACHE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.events)) return [];
+        // Cache marcado 'invalidated' por el dashboard (el admin/dueño acaba
+        // de crear/editar/desactivar algo). No lo usamos como estado inicial —
+        // solo como fallback offline (mismo FIX que notificaciones).
+        if (parsed.invalidated && navigator.onLine) {
+            console.info('[eventos] Cache invalidado por el dashboard — esperando fetch fresco');
+            return [];
+        }
+        const age = Date.now() - (parsed.savedAt || 0);
+        if (age > EVENTS_CACHE_TTL_MS) {
+            console.info('[eventos] Cache de eventos expirado hace ' +
+                Math.round(age / 86400000) + ' días — usándolo como fallback offline');
+        }
+        return parsed.events;
+    } catch (e) {
+        console.warn('[eventos] Error leyendo cache de eventos:', e);
+        return [];
+    }
+}
+
+function saveCachedEvents(list) {
+    if (!Array.isArray(list)) return;
+    const minimal = list.map(ev => ({
+        id: ev.id, place_id: ev.place_id, title: ev.title,
+        description: ev.description, category: ev.category,
+        image_url: ev.image_url, price_text: ev.price_text, tags: ev.tags,
+        starts_at: ev.starts_at, ends_at: ev.ends_at, created_at: ev.created_at,
+        place_name: _evPlaceInfo(ev).name
+    }));
+    try {
+        localStorage.setItem(EVENTS_CACHE_KEY, JSON.stringify({
+            savedAt: Date.now(), version: 1, events: minimal
+        }));
+    } catch (e) {
+        // localStorage lleno: purge del propio cache y reintento único
+        if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
+            try { localStorage.removeItem(EVENTS_CACHE_KEY); } catch (e2) {}
+            try {
+                localStorage.setItem(EVENTS_CACHE_KEY, JSON.stringify({
+                    savedAt: Date.now(), version: 1, events: minimal
+                }));
+            } catch (e2) { console.warn('[eventos] No se pudo guardar ni tras purge:', e2); }
+        } else {
+            console.warn('[eventos] No se pudo guardar cache de eventos:', e);
+        }
+    }
+}
+
+/* ═════════════════════════════════
+   FETCH desde Supabase (con reintentos)
+   ═════════════════════════════════ */
+/* Reintentos con backoff exponencial 300/900/2700 ms, igual que
+   loadNotificationsFromSupabase. La ventana activa la garantiza la RLS
+   para anon; aun así pedimos is_active=true y filtramos starts/ends en
+   el cliente por si el navegador tuviera una sesión autenticada (el
+   dueño/admin vería TODO desde su navegador — no queremos mostrarle
+   inactivos en la home). El embed places(name) da el nombre del local
+   cuando la RLS de places lo permite (publicados). */
+async function loadEventsFromSupabase() {
+    if (!sb) { console.info('[eventos] Supabase no disponible — solo cache local'); return false; }
+    if (eventsLoading) return true; // ya hay un fetch en curso
+    eventsLoading = true;
+    const MAX_ATTEMPTS = 3;
+    let lastErr = null;
+    try {
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            try {
+                const { data, error } = await sb
+                    .from('events')
+                    .select('id,place_id,title,description,category,image_url,price_text,tags,is_active,starts_at,ends_at,created_at,places(name)')
+                    .eq('is_active', true)
+                    .order('created_at', { ascending: false })
+                    .limit(60);
+
+                if (error) throw error; // reintentable (PostgREST transitorio)
+
+                const now = Date.now();
+                // Filtro defensivo de ventana (starts_at/ends_at), igual que
+                // notificaciones: la RLS ya lo garantiza para anon.
+                const windowOk = (Array.isArray(data) ? data : []).filter(ev => {
+                    if (!ev || !ev.id) return false;
+                    const start = ev.starts_at ? new Date(ev.starts_at).getTime() : null;
+                    const end = ev.ends_at ? new Date(ev.ends_at).getTime() : null;
+                    if (start && start > now) return false; // programado: aún no
+                    if (end && end <= now) return false;      // expirado
+                    return true;
+                });
+
+                globalEvents = windowOk;
+                eventsLoaded = true;
+                saveCachedEvents(windowOk);
+                console.info('[eventos] ' + windowOk.length + ' eventos activos cargados (intento ' + attempt + ')');
+
+                // [v2.0.40] Contador: si el panel está abierto, el usuario
+                // los está viendo llegar → quedan vistos; si no, los nuevos
+                // (created_at > último vistazo) suman al badge del FAB.
+                if (_evpanel.open) {
+                    _eventsSeenAt = Date.now();
+                    _saveEventsSeenAt(_eventsSeenAt);
+                }
+                eventsNewCount = _computeEventsNewCount();
+                updateNovedadesBadgeTotal();
+
+                if (_evpanel.open) renderEventsPanel();
+                eventsLoading = false;
+                return true;
+            } catch (err) {
+                lastErr = err;
+                console.warn('[eventos] intento ' + attempt + '/' + MAX_ATTEMPTS + ' falló:', err);
+                if (attempt < MAX_ATTEMPTS) {
+                    await new Promise(r => setTimeout(r, 300 * Math.pow(3, attempt - 1)));
+                }
+            }
+        }
+        // Todos los intentos fallaron: NO tocamos el cache ni el estado.
+        console.warn('[eventos] Error cargando eventos tras reintentos:', lastErr);
+        // Error audible solo si NO hay nada pintado aún (igual que notificaciones:
+        // si el cache ya dejó datos en pantalla, no molestar con un toast).
+        if (eventsLoaded === false && typeof showToast === 'function') {
+            showToast('No se pudieron cargar los eventos');
+        }
+        eventsLoading = false;
+        return false;
+    } finally {
+        eventsLoading = false;
+    }
+}
+
+/* ═════════════════════════════════
+   FECHA RELATIVA (reusa notifTimeAgo si existe)
+   ═════════════════════════════════ */
+function evTimeAgo(iso) {
+    if (typeof notifTimeAgo === 'function') return notifTimeAgo(iso);
+    if (!iso) return '';
+    const then = new Date(iso).getTime();
+    if (!then || isNaN(then)) return '';
+    const d = Math.floor((Date.now() - then) / 86400000);
+    if (d === 1) return 'ayer';
+    if (d > 1 && d < 7) return 'hace ' + d + ' días';
+    return new Date(then).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+}
+
+/* ═════════════════════════════════
+   RENDER DEL PANEL
+   ═════════════════════════════════ */
+/* renderEventsPanel() — (re)pinta la lista dentro de #evPanelBody.
+   Skeleton si aún no hay datos; vacío si no hay eventos; ítems con imagen
+   (o icono por categoría), título + badge de categoría, descripción
+   clamp 2 líneas, local (link al drawer si está cargado), precio,
+   etiquetas y fecha relativa. */
+function renderEventsPanel() {
+    const body = document.getElementById('evPanelBody');
+    if (!body) return;
+
+    // Contador del header ANTES de las ramas de skeleton/vacío (para que
+    // no quede texto viejo de una renderización anterior — [v2.0.40]).
+    const countEl = document.getElementById('evPanelCount');
+    if (countEl) {
+        countEl.textContent = (eventsLoaded && globalEvents.length)
+            ? globalEvents.length + (globalEvents.length === 1 ? ' evento' : ' eventos')
+            : '';
+    }
+
+    // Skeleton shimmer mientras carga (primer arranque sin cache)
+    if (!eventsLoaded) {
+        body.innerHTML =
+            '<div class="ev-skeleton"></div>' +
+            '<div class="ev-skeleton short"></div>' +
+            '<div class="ev-skeleton"></div>';
+        return;
+    }
+
+    if (!globalEvents.length) {
+        body.innerHTML =
+            '<div class="ev-empty">' +
+                '<i class="fas fa-calendar-xmark" aria-hidden="true"></i>' +
+                '<p>No hay eventos por ahora</p>' +
+            '</div>';
+        return;
+    }
+
+    body.innerHTML = globalEvents.map(function (ev) {
+        const meta = EVENT_CATEGORY_META[ev.category] || EVENT_CATEGORY_META.otros;
+        const place = _evPlaceInfo(ev);
+        const tags = Array.isArray(ev.tags) ? ev.tags.slice(0, 6) : [];
+        const thumb = ev.image_url
+            ? '<span class="ev-thumb" aria-hidden="true"><img src="' + _evEscAttr(ev.image_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'"></span>'
+            : '<span class="ev-icon" style="--ev-color:' + meta.color + '" aria-hidden="true"><i class="fas ' + meta.icon + '"></i></span>';
+        const placeHtml = place.openable
+            ? '<button type="button" class="ev-place-link" data-place-id="' + _evEscAttr(String(ev.place_id)) + '">' +
+                '<i class="fas fa-store" aria-hidden="true"></i> ' + _evEsc(place.name) + '</button>'
+            : '<span class="ev-place"><i class="fas fa-store" aria-hidden="true"></i> ' + _evEsc(place.name) + '</span>';
+        const priceHtml = ev.price_text
+            ? '<span class="ev-price"><i class="fas fa-ticket" aria-hidden="true"></i> ' + _evEsc(ev.price_text) + '</span>'
+            : '';
+        const tagsHtml = tags.length
+            ? '<div class="ev-tags">' + tags.map(function (t) {
+                return '<span class="ev-tag">' + _evEsc(t) + '</span>';
+              }).join('') + '</div>'
+            : '';
+        return (
+            '<div class="ev-item"' +
+                ' data-ev-id="' + _evEscAttr(String(ev.id)) + '">' +
+                thumb +
+                '<div class="ev-content">' +
+                    '<div class="ev-title-row">' +
+                        '<span class="ev-title">' + _evEsc(ev.title) + '</span>' +
+                        '<span class="ev-cat-badge" style="--ev-color:' + meta.color + '">' + _evEsc(meta.label) + '</span>' +
+                    '</div>' +
+                    '<p class="ev-desc">' + _evEsc(ev.description || '') + '</p>' +
+                    '<div class="ev-meta-row">' +
+                        placeHtml +
+                        priceHtml +
+                        '<span class="ev-time"><i class="fas fa-clock" aria-hidden="true"></i> ' + _evEsc(evTimeAgo(ev.created_at)) + '</span>' +
+                    '</div>' +
+                    tagsHtml +
+                '</div>' +
+            '</div>'
+        );
+    }).join('');
+
+    // Delegación: el link del local abre su drawer (y cierra el panel).
+    // No marca nada (los eventos no tienen "leído").
+    body.querySelectorAll('.ev-place-link').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var pid = btn.getAttribute('data-place-id');
+            if (!pid) return;
+            closeEventsPanel();
+            if (typeof openModal === 'function') openModal(pid);
+        });
+    });
+
+}
+
+/* ═════════════════════════════════
+   PANEL: apertura / cierre / accesibilidad
+   ═════════════════════════════════ */
+/* openEventsPanel() — muestra el dropdown anclado al botón campana
+   (#novedadesFab), mismo anclaje que el panel de notificaciones (nunca
+   abiertos a la vez). En móvil (<768px) el CSS lo convierte en
+   bottom-sheet full-width. role="dialog" con aria-modal="false" (popover
+   no bloqueante, mismo criterio); Esc cierra y devuelve el foco. */
+function openEventsPanel() {
+    // Cerrar el popover de Novedades y el panel de notificaciones si
+    // estaban abiertos (una cosa a la vez; ambos idempotentes).
+    if (typeof closeNovedades === 'function') { try { closeNovedades(); } catch (e) {} }
+    if (typeof closeNotificationsPanel === 'function') { try { closeNotificationsPanel(); } catch (e) {} }
+
+    let panel = document.getElementById('evPanel');
+    if (!panel) { createEventsPanelDOM(); panel = document.getElementById('evPanel'); }
+    if (!panel) return;
+
+    _evpanel.lastFocused = document.activeElement;
+    _evpanel.open = true;
+    panel.classList.add('open');
+    panel.setAttribute('aria-hidden', 'false');
+    // [v2.0.40] Espejo del panel de notificaciones: el FAB también ancla
+    // este panel → reflejarlo en aria-expanded.
+    var _evFab = document.getElementById('novedadesFab');
+    if (_evFab) _evFab.setAttribute('aria-expanded', 'true');
+
+    // Render con lo que tengamos (cache o datos frescos) y refrescar
+    // en background por si el dueño acaba de publicar algo.
+    renderEventsPanel();
+    loadEventsFromSupabase();
+
+    // [v2.0.40] Abrir el panel = ver los eventos: limpiar SU parte del
+    // contador del FAB (las notificaciones se gestionan en su panel).
+    _markEventsSeen();
+
+    // Focus inicial (deja correr la animación): al botón de cerrar (los
+    // ítems no son enfocables; .ev-close siempre existe → foco predecible).
+    setTimeout(function () {
+        if (!_evpanel.open) return;
+        const first = panel.querySelector('.ev-close');
+        if (first && first.focus) first.focus();
+    }, 60);
+
+    document.addEventListener('keydown', _evPanelOnKey, true);
+}
+
+function closeEventsPanel() {
+    if (!_evpanel.open) return;
+    _evpanel.open = false;
+    const panel = document.getElementById('evPanel');
+    if (panel) {
+        panel.classList.remove('open');
+        panel.setAttribute('aria-hidden', 'true');
+    }
+    // [v2.0.40] Espejo del panel de notificaciones (aria-expanded del FAB).
+    var _evFab = document.getElementById('novedadesFab');
+    if (_evFab) _evFab.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('keydown', _evPanelOnKey, true);
+    if (_evpanel.lastFocused && typeof _evpanel.lastFocused.focus === 'function') {
+        _evpanel.lastFocused.focus();
+    }
+}
+
+function toggleEventsPanel(force) {
+    const want = (typeof force === 'boolean') ? force : !_evpanel.open;
+    if (want) openEventsPanel(); else closeEventsPanel();
+}
+
+/* Teclado global mientras el panel está abierto: Esc cierra; ↑/↓/Home/End
+   recorren los links/ítems (mismo patrón que _notifPanelOnKey). Tab queda
+   atrapado en móvil (bottom-sheet). */
+function _evPanelOnKey(e) {
+    if (!_evpanel.open) return;
+    const panel = document.getElementById('evPanel');
+    if (!panel) return;
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        closeEventsPanel();
+        return;
+    }
+    if (e.key === 'Tab' && window.innerWidth <= 768) {
+        const fs = panel.querySelectorAll('.ev-item, a, button');
+        if (!fs.length) return;
+        const first = fs[0], last = fs[fs.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus();
+        }
+        return;
+    }
+    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (keys.indexOf(e.key) === -1) return;
+    const items = panel.querySelectorAll('.ev-place-link[tabindex="0"], a, button');
+    const arr = Array.prototype.slice.call(items).filter(function (el) { return el.offsetParent !== null; });
+    if (!arr.length) return;
+    e.preventDefault();
+    var idx = arr.indexOf(document.activeElement);
+    switch (e.key) {
+        case 'ArrowDown': arr[(idx + 1) % arr.length].focus(); break;
+        case 'ArrowUp':   arr[(idx - 1 + arr.length) % arr.length].focus(); break;
+        case 'Home':      arr[0].focus(); break;
+        case 'End':       arr[arr.length - 1].focus(); break;
+    }
+}
+
+/* Cierre por click fuera (pointerdown en captura) — se instala una vez. */
+function _installEventOutsideClose() {
+    document.addEventListener('pointerdown', function (e) {
+        if (!_evpanel.open) return;
+        var t = e.target;
+        if (t && t.closest && t.closest('#evPanel, #novedadesFab')) return;
+        closeEventsPanel();
+    }, true);
+}
+
+/* Crea el DOM del panel una sola vez (body del documento, como el panel
+   de notificaciones y el popover de Novedades). */
+function createEventsPanelDOM() {
+    if (document.getElementById('evPanel')) return;
+
+    const panel = document.createElement('div');
+    panel.id = 'evPanel';
+    panel.className = 'ev-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Eventos');
+    panel.setAttribute('aria-hidden', 'true');
+    panel.innerHTML =
+        '<div class="ev-head">' +
+            '<div>' +
+                '<p class="ev-panel-title">Eventos</p>' +
+                '<p class="ev-panel-sub" id="evPanelCount"></p>' +
+            '</div>' +
+            '<button type="button" class="ev-close" aria-label="Cerrar eventos">' +
+                '<i class="fas fa-xmark" aria-hidden="true"></i>' +
+            '</button>' +
+        '</div>' +
+        '<div class="ev-list" id="evPanelBody" aria-live="polite"></div>';
+
+    document.body.appendChild(panel);
+
+    panel.querySelector('.ev-close').addEventListener('click', closeEventsPanel);
+}
+
+/* ═════════════════════════════════
+   ESTILOS (inyectados una sola vez)
+   ═════════════════════════════════ */
+function injectEventStyles() {
+    if (document.getElementById('sabormap-event-styles')) return;
+    var style = document.createElement('style');
+    style.id = 'sabormap-event-styles';
+    style.textContent = `
+        /* Contenedor del panel: mismo anclaje que .notif-panel
+           (nunca abiertos a la vez). */
+        .ev-panel {
+            position: fixed;
+            right: 24px;
+            bottom: 138px;               /* fallback; visualmente queda sobre el FAB */
+            z-index: 57;                 /* misma capa que el panel de notificaciones */
+            width: 360px;
+            max-width: calc(100vw - 24px);
+            display: none;
+            flex-direction: column;
+            background: color-mix(in srgb, var(--card, #171d35) 96%, transparent);
+            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--border, #2a2f4a);
+            border-radius: 18px;
+            box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+            font-family: inherit;
+            transform-origin: bottom right;
+        }
+        [data-theme="light"] .ev-panel {
+            box-shadow: 0 24px 60px rgba(15,23,42,0.18), 0 4px 16px rgba(15,23,42,0.08);
+        }
+        .ev-panel.open {
+            display: flex;
+            animation: evPopIn 220ms cubic-bezier(0.22,1,0.36,1) both;
+        }
+        @keyframes evPopIn {
+            from { opacity: 0; transform: translateY(10px) scale(0.94); }
+            to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        /* Header */
+        .ev-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 16px 16px 8px;
+        }
+        .ev-panel-title {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: 800;
+            color: var(--cream, #f1f5f9);
+            letter-spacing: -0.01em;
+        }
+        .ev-panel-sub {
+            margin: 2px 0 0;
+            font-size: 0.72rem;
+            color: var(--muted, #94a3b8);
+        }
+        .ev-close {
+            flex: 0 0 32px;
+            width: 32px;
+            height: 32px;
+            border-radius: 10px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--muted, #94a3b8);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+            transition: all 0.2s ease;
+        }
+        .ev-close:hover {
+            background: var(--card-2, var(--card-hover, #1e254a));
+            border-color: var(--border, #2a2f4a);
+            color: var(--cream, #f1f5f9);
+        }
+        .ev-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+        /* Lista */
+        .ev-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 4px 8px 10px;
+            max-height: min(60vh, 520px);
+            overflow-y: auto;
+        }
+
+        /* Ítem de evento (no clicable en sí: el link es el del local) */
+        .ev-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            width: 100%;
+            padding: 11px 10px;
+            border: none;
+            border-left: 3px solid transparent;
+            border-radius: 12px;
+            background: transparent;
+            color: inherit;
+            font-family: inherit;
+            text-align: left;
+            transition: background 0.18s ease, border-color 0.18s ease;
+            position: relative;
+        }
+        .ev-item:hover,
+        .ev-item:focus-within {
+            background: var(--card-2, var(--card-hover, #1e254a));
+        }
+
+        /* Imagen en miniatura (si el evento tiene) */
+        .ev-thumb {
+            flex: 0 0 44px;
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            overflow: hidden;
+            background: var(--card-2, var(--card-hover, #1e254a));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .ev-thumb img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        /* Icono circular por categoría (color entra por --ev-color) */
+        .ev-icon {
+            flex: 0 0 44px;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+            color: var(--ev-color, var(--secondary, #06b6d4));
+            background: color-mix(in srgb, var(--ev-color, var(--secondary, #06b6d4)) 15%, transparent);
+            border: 1px solid color-mix(in srgb, var(--ev-color, var(--secondary, #06b6d4)) 30%, transparent);
+        }
+
+        .ev-content { flex: 1; min-width: 0; }
+        .ev-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .ev-title {
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: var(--cream, #f1f5f9);
+            line-height: 1.3;
+        }
+        .ev-cat-badge {
+            --ev-color: var(--secondary, #06b6d4);
+            flex: 0 0 auto;
+            padding: 1px 8px;
+            border-radius: 999px;
+            font-size: 0.62rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--ev-color);
+            background: color-mix(in srgb, var(--ev-color) 14%, transparent);
+            border: 1px solid color-mix(in srgb, var(--ev-color) 35%, transparent);
+        }
+        .ev-desc {
+            margin: 3px 0 0;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            color: var(--muted, #94a3b8);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .ev-meta-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 5px;
+        }
+        .ev-place-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            border: none;
+            padding: 0;
+            background: transparent;
+            color: var(--secondary, #06b6d4);
+            font-family: inherit;
+            font-size: 0.72rem;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        .ev-place-link:hover, .ev-place-link:focus-visible { text-decoration: underline; outline: none; }
+        .ev-place-link:focus-visible { outline: 2px solid var(--secondary, #06b6d4); outline-offset: 2px; border-radius: 4px; }
+        .ev-place {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 0.72rem;
+            color: var(--muted, #94a3b8);
+        }
+        .ev-price {
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: var(--green, #22c55e);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .ev-time {
+            font-size: 0.68rem;
+            color: var(--muted, #94a3b8);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            margin-left: auto;
+        }
+        .ev-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-top: 6px;
+        }
+        .ev-tag {
+            padding: 1px 8px;
+            border-radius: 999px;
+            font-size: 0.64rem;
+            font-weight: 600;
+            color: var(--muted, #94a3b8);
+            background: var(--card-2, var(--card-hover, #1e254a));
+            border: 1px solid var(--border, #2a2f4a);
+        }
+
+        /* Estado vacío */
+        .ev-empty {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            padding: 28px 12px;
+            color: var(--muted, #94a3b8);
+            font-size: 0.85rem;
+            text-align: center;
+        }
+        .ev-empty i { font-size: 1.6rem; opacity: 0.6; }
+        .ev-empty p { margin: 0; }
+
+        /* Skeleton shimmer (mismo patrón que .notif-skeleton/.review-skeleton) */
+        .ev-skeleton {
+            height: 62px;
+            border-radius: 12px;
+            margin: 4px 8px;
+            background: linear-gradient(90deg,
+                var(--card-2, var(--card-hover, #1e254a)) 25%,
+                color-mix(in srgb, var(--card-2, #1e254a) 55%, var(--border, #2a2f4a)) 50%,
+                var(--card-2, var(--card-hover, #1e254a)) 75%);
+            background-size: 200% 100%;
+            animation: evShimmer 1.3s ease-in-out infinite;
+        }
+        .ev-skeleton.short { height: 34px; width: 65%; }
+        @keyframes evShimmer {
+            from { background-position: 200% 0; }
+            to   { background-position: -200% 0; }
+        }
+
+        /* ── Móvil (≤768px): bottom-sheet full-width ── */
+        @media (max-width: 768px) {
+            .ev-panel {
+                left: 0;
+                right: 0;
+                bottom: 0;
+                width: 100%;
+                max-width: 100%;
+                border-radius: 20px 20px 0 0;
+                max-height: 78vh;
+                transform-origin: bottom center;
+            }
+            .ev-panel.open { animation: evSheetIn 260ms cubic-bezier(0.22,1,0.36,1) both; }
+            @keyframes evSheetIn {
+                from { opacity: 0; transform: translateY(40px); }
+                to   { opacity: 1; transform: translateY(0); }
+            }
+            .ev-list { max-height: 62vh; }
+            .ev-icon, .ev-thumb { flex-basis: 48px; width: 48px; height: 48px; }
+            .ev-item { padding: 13px 12px; }
+        }
+
+        /* Sin animaciones si el usuario lo pide */
+        @media (prefers-reduced-motion: reduce) {
+            .ev-panel, .ev-skeleton {
+                animation: none !important;
+                transition: none !important;
+            }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+/* ═════════════════════════════════
+   REALTIME + POLLING
+   ═════════════════════════════════ */
+/* Suscripción realtime: si la tabla está publicada en supabase_realtime,
+   cualquier INSERT/UPDATE/DELETE refresca la lista al instante. OJO: con
+   RLS habilitado, el canal anon solo recibe cambios de filas visibles
+   (p. ej. un UPDATE que pasa a is_active=false NO llega) — por eso el
+   polling de respaldo sigue activo siempre. Errores del canal se
+   ignoran en silencio. */
+function subscribeEventsRealtime() {
+    if (!sb || !sb.channel || eventsRealtimeOn) return;
+    try {
+        const ch = sb.channel('events-live')
+            .on('postgres_changes',
+                { event: '*', schema: 'public', table: 'events' },
+                function () {
+                    console.info('[eventos] Realtime: cambio en events, refrescando…');
+                    loadEventsFromSupabase();
+                })
+            .subscribe(function (status) {
+                if (status === 'SUBSCRIBED') {
+                    eventsRealtimeOn = true;
+                    console.info('[eventos] Realtime suscrito (events-live)');
+                } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                    // Realtime no habilitado en la tabla: degradar a polling.
+                    console.info('[eventos] Realtime no disponible (' + status + ') — usando polling');
+                    try { sb.removeChannel(ch); } catch (e) {}
+                }
+            });
+    } catch (e) {
+        console.warn('[eventos] No se pudo suscribir a Realtime:', e);
+    }
+}
+
+/* Polling de respaldo: cada 5 min si la pestaña está visible. */
+function startEventsPolling() {
+    if (_evpanel.pollTimer) clearInterval(_evpanel.pollTimer);
+    _evpanel.pollTimer = setInterval(function () {
+        if (document.hidden) return;
+        loadEventsFromSupabase();
+    }, EVENTS_POLL_MS);
+}
+
+/* ═════════════════════════════════
+   ARRANQUE
+   ═════════════════════════════════ */
+/* Espera a que 'sb' exista ANTES de pintar (mismo FIX que notificaciones:
+   si el CDN tarda, el fetch corría con sb=null y solo quedaba el cache).
+   Guard _eventsInited contra doble init (doble canal, doble polling). */
+let _eventsInited = false;
+function _initGlobalEvents() {
+    if (_eventsInited) return;
+    _eventsInited = true;
+    try {
+        injectEventStyles();
+
+        // Cache-first: pintar la lista con lo conocido ANTES del fetch.
+        globalEvents = loadCachedEvents();
+        if (globalEvents.length) {
+            eventsLoaded = true;
+            console.info('[eventos] ' + globalEvents.length + ' eventos cargados desde cache local');
+        }
+
+        // [v2.0.40] Badge del FAB: eventos sin ver (por dispositivo). El
+        // recuento se suma a las notificaciones sin leer en cada update.
+        _loadEventsSeenAt();
+        eventsNewCount = _computeEventsNewCount();
+        updateNovedadesBadgeTotal();
+
+        // Fetch en vivo (no bloquea; al terminar actualiza el panel).
+        loadEventsFromSupabase();
+
+        // Realtime si está disponible + polling de respaldo.
+        subscribeEventsRealtime();
+        startEventsPolling();
+
+        // Cierre por click fuera (instalado una vez).
+        _installEventOutsideClose();
+    } catch (e) {
+        console.warn('[eventos] init eventos:', e);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    if (typeof sb !== 'undefined' && sb) { _initGlobalEvents(); return; }
+    var tries = 0;
+    var t = setInterval(function () {
+        tries++;
+        if (typeof sb !== 'undefined' && sb || tries > 20) {
+            clearInterval(t);
+            _initGlobalEvents();
+        }
+    }, 500);
+});
+
+/* Refresco al volver a la pestaña tras >5 min (mismo criterio que
+   places/notificaciones). */
+document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { _evpanel.visibleTS = Date.now(); return; }
+    if (Date.now() - _evpanel.visibleTS > 5 * 60 * 1000) {
+        loadEventsFromSupabase();
+    }
+});
+
+/* Listener 'storage' para EVENTS_CACHE_KEY (mismo patrón que
+   notificaciones): cuando el dashboard guarda/invalida eventos en OTRA
+   pestaña del mismo origen, refresca al instante. Payload "invalidated"
+   → fetch fresco; payload normal → adopta los datos y repinta. */
+window.addEventListener('storage', function (e) {
+    if (e.key !== EVENTS_CACHE_KEY || !e.newValue) return;
+    try {
+        const parsed = JSON.parse(e.newValue);
+        if (parsed && parsed.invalidated) {
+            loadEventsFromSupabase();
+            return;
+        }
+        if (parsed && Array.isArray(parsed.events)) {
+            globalEvents = parsed.events;
+            eventsLoaded = true;
+            // [v2.0.40] El otro tab guardó eventos (p. ej. un dueño recién
+            // creó uno): recuentan como no vistos para el badge del FAB.
+            eventsNewCount = _computeEventsNewCount();
+            updateNovedadesBadgeTotal();
+            if (_evpanel.open) renderEventsPanel();
+        }
+    } catch (err) {
+        console.warn('[eventos] storage event con payload corrupto:', err);
+    }
+});
+
+/* API pública (mismo patrón que window.openNotificationsPanel). */
+window.openEventsPanel = openEventsPanel;
+window.closeEventsPanel = closeEventsPanel;
+window.toggleEventsPanel = toggleEventsPanel;
+window.loadEventsFromSupabase = loadEventsFromSupabase;
+
