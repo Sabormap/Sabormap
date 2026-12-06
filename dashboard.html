@@ -1685,7 +1685,7 @@
                     </div>
                 </div>
             </div>
-            <!-- ===== EVENTOS [v2.0.39] ===== -->
+            <!-- ===== EVENTOS [v2.0.39 + FIX v2.0.40: delegación data-action, withTimeout 15s, retry único de auth, debounce real del buscador] ===== -->
             <div class="panel" id="panel-events">
                 <div class="content-area" style="padding:32px">
                     <div class="admin-section-header">
@@ -1699,7 +1699,10 @@
                     <div class="admin-filter-bar">
                         <div class="admin-search-wrap">
                             <i aria-hidden="true" class="fas fa-search"></i>
-                            <input type="text" class="admin-search" id="eventsSearch" placeholder="Buscar evento..." aria-label="Buscar evento por t&iacute;tulo, descripci&oacute;n o local" oninput="debounce(filterEvents, 250)()">
+                            <input type="text" class="admin-search" id="eventsSearch" placeholder="Buscar evento..." aria-label="Buscar evento por t&iacute;tulo, descripci&oacute;n o local" oninput="filterEventsDebounced()">
+                            <!-- [FIX v2.0.40] Antes: oninput="debounce(filterEvents, 250)()" creaba un
+                                 debounce NUEVO en cada tecla → cada pulsación re-renderizaba la tabla
+                                 al instante. Ahora: filterEventsDebounced (una única fn con debounce). -->
                         </div>
                         <select class="admin-filter-select" id="eventsCatFilter" onchange="filterEvents()" aria-label="Filtrar eventos por categor&iacute;a">
                             <option value="">Todas las categor&iacute;as</option>
@@ -2144,7 +2147,10 @@
             </div>
             <div style="display:flex;gap:10px;margin-top:24px;justify-content:flex-end">
                 <button class="btn-secondary" onclick="closeModal('eventModal')">Cancelar</button>
-                <button class="btn-primary" onclick="saveEvent()"><i aria-hidden="true" class="fas fa-save"></i> Guardar</button>
+                <!-- [FIX v2.0.40] Guardar por delegación (data-action="event-save"):
+                     sin onclick inline. El click lo despacha el listener delegado en
+                     document.body, que no se pierde ni se duplica. -->
+                <button class="btn-primary" id="eventSaveBtn" data-action="event-save"><i aria-hidden="true" class="fas fa-save"></i> Guardar</button>
             </div>
         </div>
     </div>
@@ -6277,6 +6283,28 @@ function invalidateHomeNotificationsCache() {
         let allEvents = [];            // eventos visibles para este usuario (RLS + filtro cliente)
         let _eventsDashChannel = null; // canal realtime 'events-admin-live'
         let eventsRealtimeOn = false;
+        let _eventsLoadSeq = 0;        // [FIX v2.0.40] orden de cargas solapadas de loadEvents (ver abajo)
+
+        /* [FIX v2.0.40] withTimeout: Promise.race de 15s para TODAS las
+           llamadas de eventos (cargar/guardar/eliminar/activar). El fetch
+           custom del cliente sb (v2.0.23) ya aborta a los 20s, pero si una
+           llamada trae su propio signal (o un cambio de supabase-js evita
+           el aborto), el await quedaba colgado para siempre: botón
+           "Guardando…" eterno y toggles que "no hacían nada". Con la
+           carrera, toda operación de eventos resuelve (o falla) en ≤15s
+           y los finally siempre corren. */
+        const EVENTS_OP_TIMEOUT = 15000;
+        function withTimeout(promise, ms, label) {
+            label = label || 'la operación';
+            return Promise.race([
+                promise,
+                new Promise(function (_, reject) {
+                    setTimeout(function () {
+                        reject(new Error('Timeout (' + Math.round(ms / 1000) + 's) en ' + label + '. Revisa tu conexión.'));
+                    }, ms);
+                })
+            ]);
+        }
 
         const EVENT_CATEGORY_META = {
             musica:      { label: 'Música',       icon: 'fa-music',           color: 'var(--secondary)' },
@@ -6331,15 +6359,24 @@ function invalidateHomeNotificationsCache() {
            locales"). El admin los ve todos. */
         async function loadEvents() {
             if (!currentUser) { allEvents = []; return; }
+            /* [FIX v2.0.40] Secuencia anti-empalme: si dos loadEvents se solapan
+               (entrar al panel + refresco realtime, típico justo después de tu
+               propio toggle), la respuesta VIEJA podía llegar última y pisar
+               la nueva → la tabla "revertía" lo que acababas de tocar (daba la
+               impresión de que el botón no hizo nada). Ahora solo la carga más
+               reciente escribe allEvents. */
+            const seq = ++_eventsLoadSeq;
             // Asegura el listado de locales gestionables (tolerante a fallo;
             // en el login normal ya cargó con enterDashboard → loadMyPlaces).
             if (!myPlaces.length) {
                 try { await loadMyPlaces(); } catch (e) { console.warn('loadEvents: loadMyPlaces falló:', e); }
             }
             try {
-                const { data, error } = await sb.from('events')
-                    .select('*')
-                    .order('created_at', { ascending: false });
+                // [FIX v2.0.40] withTimeout: ver el helper al inicio del bloque.
+                const { data, error } = await withTimeout(
+                    sb.from('events').select('*').order('created_at', { ascending: false }),
+                    EVENTS_OP_TIMEOUT, 'cargar los eventos');
+                if (seq !== _eventsLoadSeq) return; // hay una carga más nueva en vuelo: descarta esta
                 if (error) { console.warn('Error cargando eventos:', error); return; }
                 let rows = data || [];
                 if (!isAdmin()) {
@@ -6348,7 +6385,12 @@ function invalidateHomeNotificationsCache() {
                 }
                 allEvents = rows;
             } catch (e) {
-                console.warn('Error inesperado cargando eventos:', e);
+                // [FIX v2.0.40] Antes este catch solo hacia console.warn: con la red
+                // colgada, la tabla quedaba vacía/vieja sin decir nada. Ahora avisa.
+                console.error('Error inesperado cargando eventos:', e);
+                if (seq === _eventsLoadSeq) {
+                    showToast('No se pudieron cargar los eventos: ' + (e && e.message ? e.message : 'revisa tu conexión.'), true);
+                }
             }
         }
 
@@ -6369,6 +6411,13 @@ function invalidateHomeNotificationsCache() {
         }
 
         window.filterEvents = function() { renderEventsTable(); };
+
+        /* [FIX v2.0.40] Debounce REAL del buscador. Antes el input iba con
+           oninput="debounce(filterEvents, 250)()", que crea un debounce NUEVO
+           en cada tecla → cada pulsación filtraba y re-renderizaba al instante.
+           Ahora: una única función debounced, expuesta en window para el
+           atributo oninput del HTML. */
+        window.filterEventsDebounced = debounce(window.filterEvents, 250);
 
         /* Pinta la tabla + stats + badge del sidebar (espejo de
            renderNotificationsAdminTable con filtros de renderAdminPlaces). */
@@ -6448,9 +6497,15 @@ function invalidateHomeNotificationsCache() {
                         (ev.is_active && st.key !== 'active' ? '<div style="font-size:0.65rem;color:var(--muted);margin-top:3px">activado pero fuera de ventana</div>' : '') + '</td>' +
                     '<td style="font-size:0.75rem;color:var(--muted);white-space:nowrap">' + formatDate(ev.created_at) + '</td>' +
                     '<td><div class="actions-cell">' +
-                        '<button class="btn-admin btn-sm" aria-label="Editar evento ' + safeTitle + '" onclick="openEventForm(\'' + safeId + '\')" title="Editar"><i aria-hidden="true" class="fas fa-edit"></i></button>' +
-                        '<button class="' + (ev.is_active ? 'btn-success' : 'btn-secondary') + ' btn-sm" aria-label="' + (ev.is_active ? 'Desactivar' : 'Activar') + ' evento ' + safeTitle + '" onclick="toggleEventActive(\'' + safeId + '\')" title="' + (ev.is_active ? 'Desactivar' : 'Activar') + '"><i aria-hidden="true" class="fas fa-' + (ev.is_active ? 'toggle-on' : 'toggle-off') + '"></i></button>' +
-                        '<button class="btn-danger btn-sm" aria-label="Eliminar evento ' + safeTitle + '" onclick="deleteEvent(\'' + safeId + '\')" title="Eliminar"><i aria-hidden="true" class="fas fa-trash"></i></button>' +
+                        /* [FIX v2.0.40] data-action + data-id (delegación en document.body)
+                           en vez de onclick inline: el tbody se regenera con innerHTML en
+                           cada render y los handlers no viven en los nodos, así que un
+                           click SIEMPRE encuentra listener, pase lo que pase con los
+                           re-renders. Los onclick inline obligaban a que window.toggleEvent
+                           Active/deleteEvent existieran y a re-escapar el id en el atributo. */
+                        '<button class="btn-admin btn-sm" aria-label="Editar evento ' + safeTitle + '" data-action="event-edit" data-id="' + safeId + '" title="Editar"><i aria-hidden="true" class="fas fa-edit"></i></button>' +
+                        '<button class="' + (ev.is_active ? 'btn-success' : 'btn-secondary') + ' btn-sm" aria-label="' + (ev.is_active ? 'Desactivar' : 'Activar') + ' evento ' + safeTitle + '" data-action="event-toggle" data-id="' + safeId + '" title="' + (ev.is_active ? 'Desactivar' : 'Activar') + '"><i aria-hidden="true" class="fas fa-' + (ev.is_active ? 'toggle-on' : 'toggle-off') + '"></i></button>' +
+                        '<button class="btn-danger btn-sm" aria-label="Eliminar evento ' + safeTitle + '" data-action="event-delete" data-id="' + safeId + '" title="Eliminar"><i aria-hidden="true" class="fas fa-trash"></i></button>' +
                     '</div></td>' +
                 '</tr>';
             }).join('');
@@ -6575,7 +6630,13 @@ function invalidateHomeNotificationsCache() {
         /* ========================================
            EVENTOS — guardar (crear/editar)
            ======================================== */
-        window.saveEvent = async function() {
+        /* [FIX v2.0.40] skipAuthRetry: flag interna para el reintento de sesión.
+           Antes el reintento era handleAuthError(error, () => saveEvent()): si el
+           retry fallaba OTRA VEZ con 401/JWT, re-entraba en handleAuthError y se
+           llamaba a saveEvent de nuevo → recursión infinita con el botón clavado
+           en "Guardando…" (el finally del primer nivel nunca corría). Ahora el
+           reintento entra con true y NO puede engancharse otra vez. */
+        window.saveEvent = async function(skipAuthRetry) {
             if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
 
             const editId = $('eventEditId').value;
@@ -6605,8 +6666,10 @@ function invalidateHomeNotificationsCache() {
                 return;
             }
 
-            // Botón en "guardando..." para evitar doble submit
-            const saveBtn = document.querySelector('#eventModal .btn-primary');
+            // Botón en "guardando..." para evitar doble submit.
+            // [FIX v2.0.40] Por id (eventSaveBtn) en vez de querySelector
+            // ('.btn-primary' era frágil si el modal gana otro botón primario).
+            const saveBtn = $('eventSaveBtn') || document.querySelector('#eventModal .btn-primary');
             const originalHtml = saveBtn ? saveBtn.innerHTML : '';
             if (saveBtn) { saveBtn.disabled = true; saveBtn.innerHTML = '<i aria-hidden="true" class="fas fa-spinner fa-spin"></i> Guardando…'; }
 
@@ -6621,14 +6684,26 @@ function invalidateHomeNotificationsCache() {
                 };
                 let error;
                 if (editId) {
-                    ({ error } = await sb.from('events').update(payload).eq('id', editId));
+                    /* [FIX v2.0.40] withTimeout (Promise.race 15s): si la red se cuelga,
+                       la promesa SIEMPRE resuelve → el finally libera el botón. El bug
+                       del "Guardando…" eterno no era falta de finally: era que el await
+                       del try nunca terminaba y el finally no llegaba a correr. */
+                    ({ error } = await withTimeout(
+                        sb.from('events').update(payload).eq('id', editId),
+                        EVENTS_OP_TIMEOUT, 'guardar el evento'));
                 } else {
-                    ({ error } = await sb.from('events').insert(
-                        Object.assign({ created_by: currentUser.id }, payload)));
+                    ({ error } = await withTimeout(
+                        sb.from('events').insert(
+                            Object.assign({ created_by: currentUser.id }, payload)),
+                        EVENTS_OP_TIMEOUT, 'guardar el evento'));
                 }
                 if (error) {
+                    console.error('saveEvent: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
-                    if (typeof handleAuthError === 'function') await handleAuthError(error, () => saveEvent());
+                    // Reintento de sesión ÚNICO (ver nota de skipAuthRetry arriba)
+                    if (!skipAuthRetry && typeof handleAuthError === 'function') {
+                        await handleAuthError(error, () => saveEvent(true));
+                    }
                     return;
                 }
                 showToast(editId ? 'Evento actualizado' : 'Evento creado');
@@ -6638,9 +6713,12 @@ function invalidateHomeNotificationsCache() {
                 // Invalidar el cache de la home en ESTE navegador para verla al instante
                 invalidateHomeEventsCache();
             } catch (err) {
-                console.warn('Error inesperado guardando evento:', err);
-                showToast('Error inesperado al guardar. Revisa tu conexión.', true);
+                // [FIX v2.0.40] console.error + toast visible: un timeout o un corte
+                // de red ya no pasan en silencio con el botón clavado.
+                console.error('saveEvent: error inesperado guardando evento:', err);
+                showToast('Error al guardar: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
             } finally {
+                // SIEMPRE se libera el botón: éxito, error de servidor, timeout o excepción.
                 if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = originalHtml; }
             }
         };
@@ -6648,46 +6726,129 @@ function invalidateHomeNotificationsCache() {
         /* ========================================
            EVENTOS — eliminar / toggle activo
            ======================================== */
-        window.deleteEvent = async function(id) {
+        /* [FIX v2.0.40] skipAuthRetry: mismo cap de reintento que saveEvent
+           (ver la nota larga allí). */
+        window.deleteEvent = async function(id, skipAuthRetry) {
             if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
             const ev = allEvents.find(x => x.id === id);
-            if (!ev) return;
+            /* [FIX v2.0.40] Antes: `if (!ev) return;` EN SILENCIO — el click
+               "no hacía nada" si la lista estaba desfasada (realtime, carga
+               fallida, otra pestaña). Ahora: feedback + refresco para
+               resincronizar la tabla con lo que hay en el servidor. */
+            if (!ev) {
+                console.warn('deleteEvent: el evento', id, 'ya no está en la lista — refrescando…');
+                showToast('Ese evento ya no está en la lista. Refrescando…', true);
+                loadEvents().then(renderEventsTable);
+                return;
+            }
             // Confirmación nativa (mismo patrón que deleteNotification;
             // el dashboard no carga SweetAlert2).
             if (!confirm('Eliminar el evento "' + ev.title + '" de "' + eventPlaceName(ev.place_id) + '"? Esta acción no se puede deshacer.')) return;
 
-            const { error } = await sb.from('events').delete().eq('id', id);
-            if (error) {
-                showToast('Error: ' + error.message, true);
-                if (typeof handleAuthError === 'function') await handleAuthError(error, () => deleteEvent(id));
-                return;
+            /* [FIX v2.0.40] withTimeout + try/catch: antes, si la red se colgaba,
+               el await quedaba pendiente para siempre y el click "no hacía nada"
+               (ni toast ni cambio). Ahora siempre termina, con éxito o con error
+               visible en ≤15s. */
+            try {
+                const { error } = await withTimeout(
+                    sb.from('events').delete().eq('id', id),
+                    EVENTS_OP_TIMEOUT, 'eliminar el evento');
+                if (error) {
+                    console.error('deleteEvent: error de Supabase:', error);
+                    showToast('Error: ' + error.message, true);
+                    if (!skipAuthRetry && typeof handleAuthError === 'function') {
+                        await handleAuthError(error, () => deleteEvent(id, true));
+                    }
+                    return;
+                }
+                showToast('Evento eliminado');
+                await loadEvents();
+                renderEventsTable();
+                invalidateHomeEventsCache();
+            } catch (err) {
+                console.error('deleteEvent: error inesperado eliminando evento:', err);
+                showToast('Error al eliminar: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
             }
-            showToast('Evento eliminado');
-            await loadEvents();
-            renderEventsTable();
-            invalidateHomeEventsCache();
         };
 
-        window.toggleEventActive = async function(id) {
+        window.toggleEventActive = async function(id, skipAuthRetry) {
             if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
             const ev = allEvents.find(x => x.id === id);
-            if (!ev) return;
-            const next = !ev.is_active;
-
-            const { error } = await sb.from('events')
-                .update({ is_active: next })
-                .eq('id', id);
-            if (error) {
-                showToast('Error: ' + error.message, true);
-                if (typeof handleAuthError === 'function') await handleAuthError(error, () => toggleEventActive(id));
+            // [FIX v2.0.40] Mismo fix que deleteEvent: sin retorno silencioso.
+            if (!ev) {
+                console.warn('toggleEventActive: el evento', id, 'ya no está en la lista — refrescando…');
+                showToast('Ese evento ya no está en la lista. Refrescando…', true);
+                loadEvents().then(renderEventsTable);
                 return;
             }
-            // Actualizar en memoria y re-render en sitio (sin recargar la página)
-            ev.is_active = next;
-            renderEventsTable();
-            showToast(next ? 'Evento activado' : 'Evento desactivado');
-            invalidateHomeEventsCache();
+            const next = !ev.is_active;
+
+            // [FIX v2.0.40] withTimeout + try/catch: mismo fix que deleteEvent.
+            try {
+                const { error } = await withTimeout(
+                    sb.from('events').update({ is_active: next }).eq('id', id),
+                    EVENTS_OP_TIMEOUT, (next ? 'activar' : 'desactivar') + ' el evento');
+                if (error) {
+                    console.error('toggleEventActive: error de Supabase:', error);
+                    showToast('Error: ' + error.message, true);
+                    if (!skipAuthRetry && typeof handleAuthError === 'function') {
+                        await handleAuthError(error, () => toggleEventActive(id, true));
+                    }
+                    return;
+                }
+                // Actualizar en memoria y re-render en sitio (sin recargar la página)
+                ev.is_active = next;
+                renderEventsTable();
+                showToast(next ? 'Evento activado' : 'Evento desactivado');
+                invalidateHomeEventsCache();
+            } catch (err) {
+                console.error('toggleEventActive: error inesperado:', err);
+                showToast('Error al cambiar el estado: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
+            }
         };
+
+        /* ========================================
+           [FIX v2.0.40] EVENTOS — Delegación de clicks
+           ======================================== */
+        /* Las filas de la tabla se regeneran con innerHTML en cada render
+           (renderEventsTable), así que los handlers NO viven en los nodos:
+           UN solo listener en document.body (contenedor estable, nunca se
+           re-renderiza) despacha por data-action/data-id con closest().
+           - Con el guard dataset es idempotente: llamarlo dos veces no
+             duplica handlers.
+           - Las funciones siguen expuestas en window (compat con cualquier
+             onclick inline que quede por ahí).
+           - El botón se deshabilita mientras vuela la petición (anti
+             doble-click) y se rehabilita si el re-render no lo reemplazó;
+             si lo reemplazó, el nodo nuevo nace habilitado. */
+        function installEventsDelegation() {
+            const root = document.body;
+            if (!root || root.dataset.eventsDelegated === '1') return;
+            root.dataset.eventsDelegated = '1';
+            root.addEventListener('click', function (e) {
+                const el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+                if (!el) return;
+                const action = el.getAttribute('data-action');
+                const id = el.getAttribute('data-id') || '';
+                let p = null;
+                if (action === 'event-edit') {
+                    openEventForm(id || null);
+                } else if (action === 'event-save') {
+                    p = saveEvent(); // el botón lo gestiona saveEvent (eventSaveBtn)
+                } else if (action === 'event-toggle') {
+                    p = toggleEventActive(id);
+                } else if (action === 'event-delete') {
+                    p = deleteEvent(id);
+                }
+                if (p && el.tagName === 'BUTTON' && action !== 'event-save') {
+                    el.disabled = true;
+                    Promise.resolve(p).catch(function () {}).finally(function () {
+                        if (el.isConnected) el.disabled = false;
+                    });
+                }
+            });
+        }
+        installEventsDelegation(); // una sola vez al definir el bloque (el script corre con el DOM ya parseado)
 
         /* Invalida el cache de eventos de la home pública en ESTE
            navegador (mismo truco que invalidateHomeNotificationsCache:
