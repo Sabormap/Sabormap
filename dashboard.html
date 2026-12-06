@@ -1685,7 +1685,7 @@
                     </div>
                 </div>
             </div>
-            <!-- ===== EVENTOS [v2.0.39 + FIX v2.0.40: delegación data-action, withTimeout 15s, retry único de auth, debounce real del buscador] ===== -->
+            <!-- ===== EVENTOS [v2.0.39 + FIX v2.0.40/41: delegación data-action, withTimeout 15s lectura / 25s escritura + anti-INSERT-fantasma, retry único de auth, debounce real del buscador] ===== -->
             <div class="panel" id="panel-events">
                 <div class="content-area" style="padding:32px">
                     <div class="admin-section-header">
@@ -6285,25 +6285,48 @@ function invalidateHomeNotificationsCache() {
         let eventsRealtimeOn = false;
         let _eventsLoadSeq = 0;        // [FIX v2.0.40] orden de cargas solapadas de loadEvents (ver abajo)
 
-        /* [FIX v2.0.40] withTimeout: Promise.race de 15s para TODAS las
-           llamadas de eventos (cargar/guardar/eliminar/activar). El fetch
-           custom del cliente sb (v2.0.23) ya aborta a los 20s, pero si una
-           llamada trae su propio signal (o un cambio de supabase-js evita
-           el aborto), el await quedaba colgado para siempre: botón
-           "Guardando…" eterno y toggles que "no hacían nada". Con la
-           carrera, toda operación de eventos resuelve (o falla) en ≤15s
-           y los finally siempre corren. */
-        const EVENTS_OP_TIMEOUT = 15000;
+        /* [FIX v2.0.40] withTimeout: Promise.race para TODAS las llamadas de
+           eventos (cargar/guardar/eliminar/activar). El fetch custom del
+           cliente sb (v2.0.23) ya aborta a los 20s, pero si una llamada trae
+           su propio signal (o un cambio de supabase-js evita el aborto), el
+           await quedaba colgado para siempre: botón "Guardando…" eterno y
+           toggles que "no hacían nada". Con la carrera, toda operación de
+           eventos resuelve (o falla) en tiempo acotado y los finally corren.
+           [FIX v2.0.41] Timeouts separados lectura/escritura y mensaje neutral:
+           · LECTURA (cargar la tabla): 15s.
+           · ESCRITURA (guardar/eliminar/activar): 25s, POR ENCIMA del abort
+             de 20s del fetch custom — así, en un cuelgue real, el mensaje que
+             se ve es el propio de la app (el mismo que al guardar un local)
+             y no una carrera que corta antes. Con 15s en las escrituras el
+             race disparaba ANTES que el abort de toda la app y con buena
+             conexión el usuario veía el error demasiado pronto (verificado
+             contra el proyecto: el REST de events responde en <1s; un 15s+
+             real es un corte de ruta hacia Supabase, no del servidor).
+           · El mensaje ya no culpa "tu conexión": un timeout es un corte en
+             la ruta hasta Supabase (gateway/proxy/datos móviles), no del
+             equipo del usuario. */
+        const EVENTS_READ_TIMEOUT = 15000;   // cargar la tabla
+        const EVENTS_WRITE_TIMEOUT = 25000;  // guardar / eliminar / activar
         function withTimeout(promise, ms, label) {
             label = label || 'la operación';
             return Promise.race([
                 promise,
                 new Promise(function (_, reject) {
                     setTimeout(function () {
-                        reject(new Error('Timeout (' + Math.round(ms / 1000) + 's) en ' + label + '. Revisa tu conexión.'));
+                        reject(new Error('Timeout (' + Math.round(ms / 1000) + 's) en ' + label + ': el servidor no respondió a tiempo.'));
                     }, ms);
                 })
             ]);
+        }
+
+        /* [FIX v2.0.41] ¿El error es de RED (la respuesta se perdió) y no del
+           servidor? Es justo el caso del INSERT fantasma: hay que comprobar
+           contra el servidor si la operación llegó igualmente. */
+        function isNetworkishError(err) {
+            const m = String((err && err.message) || err || '');
+            return m.indexOf('Timeout') !== -1 || m.indexOf('Failed to fetch') !== -1 ||
+                   m.indexOf('fetch failed') !== -1 || m.indexOf('NetworkError') !== -1 ||
+                   m.indexOf('Load failed') !== -1;
         }
 
         const EVENT_CATEGORY_META = {
@@ -6375,7 +6398,7 @@ function invalidateHomeNotificationsCache() {
                 // [FIX v2.0.40] withTimeout: ver el helper al inicio del bloque.
                 const { data, error } = await withTimeout(
                     sb.from('events').select('*').order('created_at', { ascending: false }),
-                    EVENTS_OP_TIMEOUT, 'cargar los eventos');
+                    EVENTS_READ_TIMEOUT, 'cargar los eventos');
                 if (seq !== _eventsLoadSeq) return; // hay una carga más nueva en vuelo: descarta esta
                 if (error) { console.warn('Error cargando eventos:', error); return; }
                 let rows = data || [];
@@ -6389,7 +6412,7 @@ function invalidateHomeNotificationsCache() {
                 // colgada, la tabla quedaba vacía/vieja sin decir nada. Ahora avisa.
                 console.error('Error inesperado cargando eventos:', e);
                 if (seq === _eventsLoadSeq) {
-                    showToast('No se pudieron cargar los eventos: ' + (e && e.message ? e.message : 'revisa tu conexión.'), true);
+                    showToast('No se pudieron cargar los eventos: ' + (e && e.message ? e.message : 'intenta de nuevo en unos segundos.'), true);
                 }
             }
         }
@@ -6636,6 +6659,32 @@ function invalidateHomeNotificationsCache() {
            llamaba a saveEvent de nuevo → recursión infinita con el botón clavado
            en "Guardando…" (el finally del primer nivel nunca corría). Ahora el
            reintento entra con true y NO puede engancharse otra vez. */
+        /* [FIX v2.0.41] Anti "INSERT fantasma": un timeout/fallo de RED al guardar
+           significa que la RESPUESTA se perdió, no que la petición no salió — el
+           POST pudo llegar al servidor y el fetch abortarse acá (la v2.0.23 del
+           sb ya documentaba "INSERTs fantasmas que completaban minutos después").
+           Recargamos la lista desde el servidor y, si el evento está (mismo local,
+           mismo título, creado hace <3 min), avisamos "se creó igualmente" y
+           cerramos el modal; si no, el error mostrado se queda y el usuario
+           reintenta con el formulario intacto (el modal no se cierra). */
+        async function checkEventGhost(placeId, title, editId) {
+            try {
+                await loadEvents();
+                if (!editId) {
+                    const fantasma = allEvents.find(ev =>
+                        String(ev.place_id) === String(placeId) &&
+                        (ev.title || '').trim() === title &&
+                        ev.created_at && (Date.now() - new Date(ev.created_at).getTime()) < 3 * 60 * 1000);
+                    if (fantasma) {
+                        console.log('saveEvent: el INSERT llegó al servidor pese al timeout (id ' + fantasma.id + ')');
+                        showToast('El evento se creó igualmente (la respuesta se perdió en la ruta). Ya lo tienes en la lista.');
+                        closeModal('eventModal');
+                    }
+                }
+                renderEventsTable();
+            } catch (e2) { /* la recarga falló: queda el toast de error */ }
+        }
+
         window.saveEvent = async function(skipAuthRetry) {
             if (!currentUser) { showToast('Tu sesión ha expirado. Por favor, ingresa nuevamente.', true); return; }
 
@@ -6684,25 +6733,34 @@ function invalidateHomeNotificationsCache() {
                 };
                 let error;
                 if (editId) {
-                    /* [FIX v2.0.40] withTimeout (Promise.race 15s): si la red se cuelga,
+                    /* [FIX v2.0.40] withTimeout (Promise.race; 25s en escrituras
+                       tras el [FIX v2.0.41]): si la red se cuelga,
                        la promesa SIEMPRE resuelve → el finally libera el botón. El bug
                        del "Guardando…" eterno no era falta de finally: era que el await
                        del try nunca terminaba y el finally no llegaba a correr. */
                     ({ error } = await withTimeout(
                         sb.from('events').update(payload).eq('id', editId),
-                        EVENTS_OP_TIMEOUT, 'guardar el evento'));
+                        EVENTS_WRITE_TIMEOUT, 'guardar el evento'));
                 } else {
                     ({ error } = await withTimeout(
                         sb.from('events').insert(
                             Object.assign({ created_by: currentUser.id }, payload)),
-                        EVENTS_OP_TIMEOUT, 'guardar el evento'));
+                        EVENTS_WRITE_TIMEOUT, 'guardar el evento'));
                 }
                 if (error) {
                     console.error('saveEvent: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
                     // Reintento de sesión ÚNICO (ver nota de skipAuthRetry arriba)
+                    let salvadoPorRetry = false;
                     if (!skipAuthRetry && typeof handleAuthError === 'function') {
-                        await handleAuthError(error, () => saveEvent(true));
+                        salvadoPorRetry = await handleAuthError(error, () => saveEvent(true));
+                    }
+                    /* [FIX v2.0.41] Si el reintento no salvó el guardado y el error
+                       es de RED, la petición pudo LLEGAR al servidor aunque la
+                       respuesta se perdiera: comprobamos contra el servidor antes
+                       de dar el error por bueno. */
+                    if (salvadoPorRetry !== true && isNetworkishError(error)) {
+                        await checkEventGhost(placeId, title, editId);
                     }
                     return;
                 }
@@ -6712,11 +6770,14 @@ function invalidateHomeNotificationsCache() {
                 renderEventsTable();
                 // Invalidar el cache de la home en ESTE navegador para verla al instante
                 invalidateHomeEventsCache();
+                return true; // [FIX v2.0.41] para saber si un reintento de sesión salvó el guardado
             } catch (err) {
                 // [FIX v2.0.40] console.error + toast visible: un timeout o un corte
                 // de red ya no pasan en silencio con el botón clavado.
                 console.error('saveEvent: error inesperado guardando evento:', err);
-                showToast('Error al guardar: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
+                showToast('Error al guardar: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.'), true);
+                // [FIX v2.0.41] En un fallo de red comprobamos si llegó igualmente.
+                await checkEventGhost(placeId, title, editId);
             } finally {
                 // SIEMPRE se libera el botón: éxito, error de servidor, timeout o excepción.
                 if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = originalHtml; }
@@ -6748,16 +6809,22 @@ function invalidateHomeNotificationsCache() {
             /* [FIX v2.0.40] withTimeout + try/catch: antes, si la red se colgaba,
                el await quedaba pendiente para siempre y el click "no hacía nada"
                (ni toast ni cambio). Ahora siempre termina, con éxito o con error
-               visible en ≤15s. */
+               visible en ≤25s en escrituras ([FIX v2.0.41]). */
             try {
                 const { error } = await withTimeout(
                     sb.from('events').delete().eq('id', id),
-                    EVENTS_OP_TIMEOUT, 'eliminar el evento');
+                    EVENTS_WRITE_TIMEOUT, 'eliminar el evento');
                 if (error) {
                     console.error('deleteEvent: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
                     if (!skipAuthRetry && typeof handleAuthError === 'function') {
                         await handleAuthError(error, () => deleteEvent(id, true));
+                    }
+                    /* [FIX v2.0.41] Si el error es de red, la eliminación pudo llegar
+                       al servidor aunque la respuesta se perdiera: recargamos la
+                       tabla con el estado real. */
+                    if (isNetworkishError(error)) {
+                        try { await loadEvents(); renderEventsTable(); } catch (e2) {}
                     }
                     return;
                 }
@@ -6767,7 +6834,9 @@ function invalidateHomeNotificationsCache() {
                 invalidateHomeEventsCache();
             } catch (err) {
                 console.error('deleteEvent: error inesperado eliminando evento:', err);
-                showToast('Error al eliminar: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
+                showToast('Error al eliminar: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.') + ' Recargué la lista con el estado real.', true);
+                // [FIX v2.0.41] La eliminación pudo llegar aunque la respuesta se perdiera.
+                try { await loadEvents(); renderEventsTable(); } catch (e2) {}
             }
         };
 
@@ -6787,12 +6856,17 @@ function invalidateHomeNotificationsCache() {
             try {
                 const { error } = await withTimeout(
                     sb.from('events').update({ is_active: next }).eq('id', id),
-                    EVENTS_OP_TIMEOUT, (next ? 'activar' : 'desactivar') + ' el evento');
+                    EVENTS_WRITE_TIMEOUT, (next ? 'activar' : 'desactivar') + ' el evento');
                 if (error) {
                     console.error('toggleEventActive: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
                     if (!skipAuthRetry && typeof handleAuthError === 'function') {
                         await handleAuthError(error, () => toggleEventActive(id, true));
+                    }
+                    /* [FIX v2.0.41] Si el error es de red, el cambio pudo llegar al
+                       servidor: recargamos la tabla con el estado real. */
+                    if (isNetworkishError(error)) {
+                        try { await loadEvents(); renderEventsTable(); } catch (e2) {}
                     }
                     return;
                 }
@@ -6803,7 +6877,10 @@ function invalidateHomeNotificationsCache() {
                 invalidateHomeEventsCache();
             } catch (err) {
                 console.error('toggleEventActive: error inesperado:', err);
-                showToast('Error al cambiar el estado: ' + (err && err.message ? err.message : 'revisa tu conexión.'), true);
+                showToast('Error al cambiar el estado: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.') + ' Recargué la lista con el estado real.', true);
+                /* [FIX v2.0.41] El cambio pudo llegar al servidor aunque la respuesta
+                   se perdiera: la recarga muestra el estado real (aplicado o no). */
+                try { await loadEvents(); renderEventsTable(); } catch (e2) {}
             }
         };
 
