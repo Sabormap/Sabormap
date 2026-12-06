@@ -1503,7 +1503,10 @@
          prefijo "(N) " en el título de la pestaña; el badge nace oculto (sin
          el "3" decorativo). Hereda v2.0.40 (badge = notificaciones sin leer +
          eventos sin ver) y v2.0.39 (sección "Eventos" conectada a `events`). -->
-    <script src="app.js?v=20261204c"></script>
+    <!-- [v2.0.42] Cache-buster bumpeado: app.js ya NO refresca el token de auth
+         (retención del Navigator Lock compartido con el dashboard → timeout 25s
+         al crear/eliminar/activar eventos en producción). -->
+    <script src="app.js?v=20261204d"></script>
     <!-- [v2.1.0] auth-menu.js — Auth unificado (popover Entrar/Crear cuenta).
          Carga DESPUÉS de app.js para poder sobrescribir window.updateAuthButton
          con updateAuthUI (pinta botón + popover de forma consistente).
