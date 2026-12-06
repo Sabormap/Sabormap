@@ -4128,6 +4128,18 @@ function _injectRouletteStyles() {
         .roulette-fab:active { transform: scale(0.97); }
         .roulette-fab i { font-size: 1.05rem; }
 
+        /* FIX (fab-sobre-drawer): la regla .novedades-fab.nv-fab-hidden de la
+           sección Novedades NO aplica a este botón (clase roulette-fab, no
+           novedades-fab), así que openDrawerUI()/openMobileMenu() le añadían
+           nv-fab-hidden sin ningún efecto y quedaba flotando encima del
+           drawer (z-index 9000 > 101) tapando la ficha. Mismo mecanismo que
+           #novedadesFab: visibility (no display) para no recolocar nada ni
+           romper la transición de transform al volver; al quitar la clase
+           (closeDrawerUI/closeMobileMenu) reaparece idéntico (posición,
+           animación y visibilidad originales). pointer-events: none evita
+           clics "a ciegas" mientras está oculto. */
+        .roulette-fab.nv-fab-hidden { visibility: hidden; pointer-events: none; }
+
         /* En móvil: solo icono, más compacto (no tapar otros elementos) */
         @media (max-width: 640px) {
             .roulette-fab {
