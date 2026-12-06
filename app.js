@@ -1,4 +1,16 @@
 /* ═══════════════════════════════════════════════════════════════════
+   [v2.0.42] FIX "Timeout (25s)" al crear/eliminar/activar eventos del
+   dashboard en producción — CAMBIO ÚNICO EN ESTE ARCHIVO:
+   el cliente `sb` de la home YA NO REFRESCA EL TOKEN (autoRefreshToken:
+   false). Comparte storageKey (y el Navigator Lock de auth) con el
+   cliente del dashboard: una pestaña de la home con la sesión del
+   dashboard guardada retenía ese lock minutos (refresh SIN timeout)
+   y colgaba TODAS las escrituras del panel. El refresh es ahora
+   responsabilidad exclusiva del dashboard (su fetch custom aborta a
+   los 20s). persistSession sigue ON: si hay sesión, las lecturas de
+   notification_reads siguen autenticadas. El resto del archivo no cambia.
+   ═══════════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════
    app.js — Sabormap  [VERSIÓN CORREGIDA]
    Correcciones aplicadas (ver CAMBIOS.md):
    T-01  normalización defensiva de categorías
@@ -608,7 +620,22 @@ const SUPABASE_KEY = 'sb_publishable_xnipCyojiLP0RsDJKc_KpA_WWi7mj3j';
 let sb = null;
 try {
     if (window.supabase && window.supabase.createClient) {
-        sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        /* [FIX v2.0.42 — TIMEOUT DEL DASHBOARD EN PRODUCCIÓN] Este cliente
+           comparte storageKey (y por tanto el Navigator Lock de auth
+           "lock:sb-<ref>-auth-token") con el del dashboard. Con
+           autoRefreshToken activo, una pestaña de la home con la sesión del
+           dashboard guardada podía retener ese lock MINUTOS esperando un
+           refresh SIN timeout → TODAS las escrituras del dashboard
+           (crear/eliminar/activar eventos) se colgaban hasta el "Timeout
+           (25s)". La home NUNCA inicia sesión en este proyecto (la auth del
+           dashboard vive en dashboard.html; los comensales usan sbFoodies),
+           así que aquí NO se refresca: el refresh es responsabilidad
+           exclusiva del dashboard (cuyo fetch custom aborta a los 20s).
+           persistSession sigue ON para que, si hay sesión, las escrituras de
+           notification_reads sigan autenticadas. */
+        sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+            auth: { persistSession: true, autoRefreshToken: false, detectSessionInUrl: false }
+        });
     }
 } catch (e) {
     console.warn('Supabase no disponible, usando solo staticPlaces:', e);
