@@ -1,4 +1,27 @@
 <!DOCTYPE html>
+<!-- ═══════════════════════════════════════════════════════════════════
+     [v2.0.42] FIX "Error al guardar: Timeout (25s)" en Eventos (producción)
+     ───────────────────────────────────────────────────────────────────
+     Causa raíz: cada query de supabase-js pasa ANTES del fetch por
+     auth.getSession() → _acquireLock(-1) (espera INFINITA del Navigator
+     Lock "lock:sb-<ref>-auth-token", compartido por TODAS las pestañas
+     del origen, incluida la home cuyo cliente app.js refrescaba el token
+     SIN timeout). Si el lock quedaba retenido, el fetch nunca salía: el
+     abort de 20s del fetch custom no llegaba a dispararse y el único
+     corte era el withTimeout de 25s de Eventos → mensaje exacto del bug.
+     Fixes en este archivo:
+       1) Escrituras de eventos con AbortController REAL (.abortSignal del
+          builder, abort a 20s) + withTimeout(25s) como red de seguridad.
+       2) withTimeout acepta onTimeout → corta la operación subyacente.
+       3) checkEventGhost / loadEvents tras error SIN await: el botón se
+          libera al instante (antes podía quedar 15s más "Guardando…").
+       4) loadMyPlaces con tope de tiempo en loadEvents/openEventForm.
+       5) handleAuthError: refreshSession con tope de 10s.
+       6) Registro del SW con updateViaCache:'none' (sw1.js siempre fresco).
+       7) _sabormapFetch: el abort de 20s solo a URLs de supabase.co.
+     (Fix complementario en app.js: la home ya NO refresca el token.)
+     ═══════════════════════════════════════════════════════════════════ -->
+<!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
@@ -2256,7 +2279,13 @@
         //   catch del save trata como timeout/network error.
         function _saborMapFetch(url, opts) {
             opts = opts || {};
-            if (!opts.signal) {
+            /* [FIX v2.0.42] El abort de 20s solo se inyecta en URLs de Supabase
+               (datos/auth). Antes se aplicaba a CUALQUIER url que cruzara este
+               fetch. Y si la llamada ya trae su propio signal (escrituras de
+               eventos via .abortSignal()), se respeta: el control es del caller. */
+            let isSupabase = false;
+            try { isSupabase = String(url).indexOf('supabase.co') !== -1; } catch (e) {}
+            if (!opts.signal && isSupabase) {
                 const controller = new AbortController();
                 opts._sabormapController = controller;
                 opts.signal = controller.signal;
@@ -2264,7 +2293,9 @@
             }
             return fetch(url, opts).catch(err => {
                 if (err && err.name === 'AbortError') {
-                    throw new Error('Timeout (20s): el servidor no respondió.');
+                    throw new Error(isSupabase
+                        ? 'Timeout (20s): el servidor no respondió.'
+                        : 'La petición fue cancelada (AbortError).');
                 }
                 throw err;
             });
@@ -2350,7 +2381,15 @@
             if (!isAuthError) return false;
             // Intentar refresh
             try {
-                const { data, error } = await sb.auth.refreshSession();
+                /* [FIX v2.0.42] Tope de 10s al refresh: refreshSession pasa por
+                   el mismo Navigator Lock de auth; si otra pestaña del origen lo
+                   retiene (home con sesión, refresh sin timeout), este await
+                   quedaba colgado y el finally del guardado esperaba indefinidamente
+                   aunque el withTimeout ya hubiera soltado el error. */
+                const { data, error } = await Promise.race([
+                    sb.auth.refreshSession(),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout refrescando la sesión')), 10000))
+                ]);
                 if (error || !data.session) throw error || new Error('refresh failed');
                 // Reintento único
                 if (typeof retryFn === 'function') {
@@ -6307,12 +6346,22 @@ function invalidateHomeNotificationsCache() {
              equipo del usuario. */
         const EVENTS_READ_TIMEOUT = 15000;   // cargar la tabla
         const EVENTS_WRITE_TIMEOUT = 25000;  // guardar / eliminar / activar
-        function withTimeout(promise, ms, label) {
+        /* [FIX v2.0.42] Tope del ABORT REAL del fetch de escrituras: queda por
+           debajo del withTimeout (25s) para que, si la petición SALIÓ y la ruta
+           a Supabase se cuelga, la corte el abort (mensaje de la app) y no la
+           carrera. Si el cuelgue es ANTES del fetch (Navigator Lock retenido),
+           el abort no tiene efecto y el withTimeout libera la UI igualmente. */
+        const EVENTS_FETCH_ABORT_MS = 20000;
+        function withTimeout(promise, ms, label, onTimeout) {
             label = label || 'la operación';
             return Promise.race([
                 promise,
                 new Promise(function (_, reject) {
                     setTimeout(function () {
+                        /* [FIX v2.0.42] onTimeout: corta de VERDAD la operación
+                           subyacente (abort del fetch) en vez de solo ignorar el
+                           resultado — sin INSERT/DELETE fantasma pendientes. */
+                        try { if (typeof onTimeout === 'function') onTimeout(); } catch (e) {}
                         reject(new Error('Timeout (' + Math.round(ms / 1000) + 's) en ' + label + ': el servidor no respondió a tiempo.'));
                     }, ms);
                 })
@@ -6392,7 +6441,11 @@ function invalidateHomeNotificationsCache() {
             // Asegura el listado de locales gestionables (tolerante a fallo;
             // en el login normal ya cargó con enterDashboard → loadMyPlaces).
             if (!myPlaces.length) {
-                try { await loadMyPlaces(); } catch (e) { console.warn('loadEvents: loadMyPlaces falló:', e); }
+                /* [FIX v2.0.42] loadMyPlaces con tope: antes, si esa petición se
+                   colgaba (lock de auth/red), TODO el panel de eventos quedaba
+                   esperando sin límite antes de siquiera pedir la tabla. */
+                try { await withTimeout(loadMyPlaces(), EVENTS_READ_TIMEOUT, 'cargar tus locales'); }
+                catch (e) { console.warn('loadEvents: loadMyPlaces falló:', e); }
             }
             try {
                 // [FIX v2.0.40] withTimeout: ver el helper al inicio del bloque.
@@ -6546,7 +6599,8 @@ function invalidateHomeNotificationsCache() {
 
             // Asegurar locales gestionables antes de llenar el select
             if (!myPlaces.length) {
-                try { await loadMyPlaces(); } catch (e) {}
+                /* [FIX v2.0.42] Mismo tope que loadEvents (ver nota allí). */
+                try { await withTimeout(loadMyPlaces(), EVENTS_READ_TIMEOUT, 'cargar tus locales'); } catch (e) {}
             }
             if (!myPlaces.length) {
                 showToast('Necesitas al menos un local para crear un evento', true);
@@ -6732,20 +6786,38 @@ function invalidateHomeNotificationsCache() {
                     // (null en la práctica) — updated_at lo pone trg_events_updated_at
                 };
                 let error;
-                if (editId) {
-                    /* [FIX v2.0.40] withTimeout (Promise.race; 25s en escrituras
-                       tras el [FIX v2.0.41]): si la red se cuelga,
-                       la promesa SIEMPRE resuelve → el finally libera el botón. El bug
-                       del "Guardando…" eterno no era falta de finally: era que el await
-                       del try nunca terminaba y el finally no llegaba a correr. */
-                    ({ error } = await withTimeout(
-                        sb.from('events').update(payload).eq('id', editId),
-                        EVENTS_WRITE_TIMEOUT, 'guardar el evento'));
-                } else {
-                    ({ error } = await withTimeout(
-                        sb.from('events').insert(
-                            Object.assign({ created_by: currentUser.id }, payload)),
-                        EVENTS_WRITE_TIMEOUT, 'guardar el evento'));
+                /* [FIX v2.0.42] Escrituras con ABORT REAL: además del withTimeout
+                   (25s), la petición lleva un AbortController propio (20s) via
+                   .abortSignal() del builder. Si la petición salió y la ruta a
+                   Supabase se cuelga, el fetch se CANCELA de verdad (no queda
+                   "pending" en Network minimizando INSERTs fantasmas) y el botón
+                   se libera con el mensaje de la app. El withTimeout queda como
+                   red de seguridad por si el cuelgue es ANTES del fetch (p. ej.
+                   Navigator Lock de auth retenido por otra pestaña del mismo
+                   origen: en ese caso el abort no tiene efecto, la UI se libera
+                   igual y el ghost-check verifica contra el servidor). */
+                const writeAc = new AbortController();
+                const writeAbortTimer = setTimeout(function () {
+                    try { writeAc.abort(); } catch (e) {}
+                }, EVENTS_FETCH_ABORT_MS);
+                try {
+                    let op;
+                    if (editId) {
+                        /* [FIX v2.0.40] withTimeout (Promise.race; 25s en escrituras
+                           tras el [FIX v2.0.41]): si la red se cuelga,
+                           la promesa SIEMPRE resuelve → el finally libera el botón. El bug
+                           del "Guardando…" eterno no era falta de finally: era que el await
+                           del try nunca terminaba y el finally no llegaba a correr. */
+                        op = sb.from('events').update(payload).eq('id', editId).abortSignal(writeAc.signal);
+                    } else {
+                        op = sb.from('events').insert(
+                            Object.assign({ created_by: currentUser.id }, payload)).abortSignal(writeAc.signal);
+                    }
+                    ({ error } = await withTimeout(op, EVENTS_WRITE_TIMEOUT, 'guardar el evento', function () {
+                        try { writeAc.abort(); } catch (e) {}
+                    }));
+                } finally {
+                    clearTimeout(writeAbortTimer);
                 }
                 if (error) {
                     console.error('saveEvent: error de Supabase:', error);
@@ -6760,7 +6832,11 @@ function invalidateHomeNotificationsCache() {
                        respuesta se perdiera: comprobamos contra el servidor antes
                        de dar el error por bueno. */
                     if (salvadoPorRetry !== true && isNetworkishError(error)) {
-                        await checkEventGhost(placeId, title, editId);
+                        /* [FIX v2.0.42] Sin await: el ghost-check recarga la tabla
+                           (hasta 15s más) y NO debe mantener el botón "Guardando…"
+                           bloqueado después del error. Corre en background y avisa
+                           con su propio toast si el evento llegó igualmente. */
+                        checkEventGhost(placeId, title, editId).catch(function () {});
                     }
                     return;
                 }
@@ -6777,7 +6853,8 @@ function invalidateHomeNotificationsCache() {
                 console.error('saveEvent: error inesperado guardando evento:', err);
                 showToast('Error al guardar: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.'), true);
                 // [FIX v2.0.41] En un fallo de red comprobamos si llegó igualmente.
-                await checkEventGhost(placeId, title, editId);
+                // [FIX v2.0.42] Sin await (mismo motivo que arriba): botón libre ya.
+                checkEventGhost(placeId, title, editId).catch(function () {});
             } finally {
                 // SIEMPRE se libera el botón: éxito, error de servidor, timeout o excepción.
                 if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = originalHtml; }
@@ -6811,9 +6888,16 @@ function invalidateHomeNotificationsCache() {
                (ni toast ni cambio). Ahora siempre termina, con éxito o con error
                visible en ≤25s en escrituras ([FIX v2.0.41]). */
             try {
-                const { error } = await withTimeout(
-                    sb.from('events').delete().eq('id', id),
-                    EVENTS_WRITE_TIMEOUT, 'eliminar el evento');
+                /* [FIX v2.0.42] Abort real + withTimeout (mismo patrón que saveEvent). */
+                const delAc = new AbortController();
+                const delAbortTimer = setTimeout(function () { try { delAc.abort(); } catch (e) {} }, EVENTS_FETCH_ABORT_MS);
+                let delError;
+                try {
+                    ({ error: delError } = await withTimeout(
+                        sb.from('events').delete().eq('id', id).abortSignal(delAc.signal),
+                        EVENTS_WRITE_TIMEOUT, 'eliminar el evento', function () { try { delAc.abort(); } catch (e) {} }));
+                } finally { clearTimeout(delAbortTimer); }
+                const error = delError;
                 if (error) {
                     console.error('deleteEvent: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
@@ -6824,7 +6908,7 @@ function invalidateHomeNotificationsCache() {
                        al servidor aunque la respuesta se perdiera: recargamos la
                        tabla con el estado real. */
                     if (isNetworkishError(error)) {
-                        try { await loadEvents(); renderEventsTable(); } catch (e2) {}
+                        loadEvents().then(renderEventsTable).catch(function () {}); /* [FIX v2.0.42] sin await: no bloquea el botón */
                     }
                     return;
                 }
@@ -6836,7 +6920,7 @@ function invalidateHomeNotificationsCache() {
                 console.error('deleteEvent: error inesperado eliminando evento:', err);
                 showToast('Error al eliminar: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.') + ' Recargué la lista con el estado real.', true);
                 // [FIX v2.0.41] La eliminación pudo llegar aunque la respuesta se perdiera.
-                try { await loadEvents(); renderEventsTable(); } catch (e2) {}
+                loadEvents().then(renderEventsTable).catch(function () {}); /* [FIX v2.0.42] sin await: no bloquea el botón */
             }
         };
 
@@ -6854,9 +6938,16 @@ function invalidateHomeNotificationsCache() {
 
             // [FIX v2.0.40] withTimeout + try/catch: mismo fix que deleteEvent.
             try {
-                const { error } = await withTimeout(
-                    sb.from('events').update({ is_active: next }).eq('id', id),
-                    EVENTS_WRITE_TIMEOUT, (next ? 'activar' : 'desactivar') + ' el evento');
+                /* [FIX v2.0.42] Abort real + withTimeout (mismo patrón que saveEvent). */
+                const togAc = new AbortController();
+                const togAbortTimer = setTimeout(function () { try { togAc.abort(); } catch (e) {} }, EVENTS_FETCH_ABORT_MS);
+                let togError;
+                try {
+                    ({ error: togError } = await withTimeout(
+                        sb.from('events').update({ is_active: next }).eq('id', id).abortSignal(togAc.signal),
+                        EVENTS_WRITE_TIMEOUT, (next ? 'activar' : 'desactivar') + ' el evento', function () { try { togAc.abort(); } catch (e) {} }));
+                } finally { clearTimeout(togAbortTimer); }
+                const error = togError;
                 if (error) {
                     console.error('toggleEventActive: error de Supabase:', error);
                     showToast('Error: ' + error.message, true);
@@ -6866,7 +6957,7 @@ function invalidateHomeNotificationsCache() {
                     /* [FIX v2.0.41] Si el error es de red, el cambio pudo llegar al
                        servidor: recargamos la tabla con el estado real. */
                     if (isNetworkishError(error)) {
-                        try { await loadEvents(); renderEventsTable(); } catch (e2) {}
+                        loadEvents().then(renderEventsTable).catch(function () {}); /* [FIX v2.0.42] sin await: no bloquea el botón */
                     }
                     return;
                 }
@@ -6880,7 +6971,7 @@ function invalidateHomeNotificationsCache() {
                 showToast('Error al cambiar el estado: ' + (err && err.message ? err.message : 'intenta de nuevo en unos segundos.') + ' Recargué la lista con el estado real.', true);
                 /* [FIX v2.0.41] El cambio pudo llegar al servidor aunque la respuesta
                    se perdiera: la recarga muestra el estado real (aplicado o no). */
-                try { await loadEvents(); renderEventsTable(); } catch (e2) {}
+                loadEvents().then(renderEventsTable).catch(function () {}); /* [FIX v2.0.42] sin await: no bloquea el botón */
             }
         };
 
@@ -7229,7 +7320,11 @@ function invalidateHomeNotificationsCache() {
            ═══════════════════════════════════════════════════ */
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./sw1.js', { scope: './' })
+                /* [FIX v2.0.42] updateViaCache:'none': HTTP cache no guarda sw1.js
+                   → las actualizaciones del SW llegan con un F5 normal, sin
+                   hard-refresh (antes el navegador podía servir un sw1.js viejo
+                   hasta 24h si el servidor no mandaba cache-control correcto). */
+                navigator.serviceWorker.register('./sw1.js', { scope: './', updateViaCache: 'none' })
                     .then(reg => {
                         console.log('[SW] Registrado con scope:', reg.scope);
                     })
