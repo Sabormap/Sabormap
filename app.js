@@ -1,4 +1,23 @@
 /* ═══════════════════════════════════════════════════════════════════
+   [v2.0.43] HOME: LOCALES DE SUPABASE PRIMERO — Gelato, El Gaban y
+   cualquier local publicado desde el dashboard encabeza la grilla de
+   la home, por delante de los estáticos de places.js, ordenado por
+   created_at DESC (el más reciente arriba):
+     1) loadPlacesFromSupabase(): los de la DB se anteponen
+        (staticPlaces = [...newDbPlaces, ...staticPlaces]).
+     2) loadCachedPlacesIntoStatic(): mismo prepend para el arranque
+        offline + orden interno del cache por created_at DESC (el
+        dashboard añade/actualiza registros en el cache compartido y
+        el orden del array no está garantizado).
+     3) getFilteredPlaces(): sort de seguridad (_fromDb primero;
+        featured primero dentro de cada grupo; estable en el resto).
+     4) saveCachedPublishedPlaces(): el cache minimal conserva
+        created_at para poder ordenar offline.
+   Sin cambios en places.js ni en los IDs. Dedupe por String(id),
+   deep-link ?place=<uuid>, paginado de 60 (PAGE_SIZE), sentinel del
+   IntersectionObserver y contadores intactos.
+   ═══════════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════
    [v2.0.42] FIX "Timeout (25s)" al crear/eliminar/activar eventos del
    dashboard en producción — CAMBIO ÚNICO EN ESTE ARCHIVO:
    el cliente `sb` de la home YA NO REFRESCA EL TOKEN (autoRefreshToken:
@@ -1085,7 +1104,12 @@ function saveCachedPublishedPlaces(dbPlaces) {
         //   lo vea offline; si llega como undefined, || '' lo deja en ''.
         gmaps_url: p.gmaps_url || '',
         delivery_enabled: p.delivery_enabled,
-        status: p.status
+        status: p.status,
+        // ★ [v2.0.43] created_at: para que loadCachedPlacesIntoStatic() pueda
+        //   ordenar el cache por created_at DESC offline (el orden del array
+        //   no está garantizado cuando el dashboard escribe en el cache
+        //   compartido: los nuevos van con push al final).
+        created_at: p.created_at
     }));
     try {
         const payload = {
@@ -1127,16 +1151,37 @@ function loadCachedPlacesIntoStatic() {
     const cached = loadCachedPublishedPlaces();
     if (!cached.length) return 0;
 
+    /* ★ [v2.0.43] El cache compartido lo escribe TAMBIÉN el dashboard
+       (upsertPublicPlaceInCache añade los nuevos con push AL FINAL y las
+       actualizaciones reemplazan en su posición) → el orden del array no
+       siempre es created_at DESC. Ordenamos por created_at DESC para que
+       offline se vea igual que online. Sort estable: los registros viejos
+       sin created_at (caches escritos por versiones anteriores) conservan
+       su posición relativa al final del grupo. */
+    if (cached.length > 1) {
+        const ts = p => {
+            const t = Date.parse(p.created_at || '');
+            return isNaN(t) ? 0 : t;
+        };
+        cached.sort((a, b) => ts(b) - ts(a));   // más reciente primero
+    }
+
     const existingIds = new Set(staticPlaces.map(p => String(p.id)));
     let added = 0;
+    // ★ [v2.0.43] Mismo criterio que loadPlacesFromSupabase(): los
+    //   cacheados (que también son de Supabase) van PRIMERO, no con push.
+    const newFromCache = [];
     cached.forEach(p => {
         if (existingIds.has(String(p.id))) return;
         const mapped = mapDbPlaceToPublic(p);
         if (!mapped) return;
-        staticPlaces.push(mapped);
+        newFromCache.push(mapped);
         existingIds.add(String(mapped.id));
         added++;
     });
+    if (newFromCache.length) {
+        staticPlaces = [...newFromCache, ...staticPlaces]; // cache (=DB) primero
+    }
     if (added > 0) {
         console.info(`[Cache] ${added} locales publicados cargados desde cache local (total: ${staticPlaces.length})`);
     }
@@ -1216,14 +1261,23 @@ async function loadPlacesFromSupabase() {
             // IDs que ya existen (los estáticos tienen id numérico 1..N, los de DB son uuid strings)
             const existingIds = new Set(staticPlaces.map(p => String(p.id)));
             let added = 0;
+            // ★ [v2.0.43] Los locales publicados desde el dashboard (Supabase)
+            //   van PRIMERO en la home, por delante de los estáticos de
+            //   places.js. El select ya trae created_at DESC → el más
+            //   reciente queda arriba. Antes se hacía staticPlaces.push(mapped)
+            //   → quedaban al final de la grilla.
+            const newDbPlaces = [];
             data.forEach(p => {
                 const mapped = mapDbPlaceToPublic(p);
                 if (!mapped) return;
                 if (existingIds.has(String(mapped.id))) return;   // evita duplicados
-                staticPlaces.push(mapped);
+                newDbPlaces.push(mapped);
                 existingIds.add(String(mapped.id));
                 added++;
             });
+            if (newDbPlaces.length) {
+                staticPlaces = [...newDbPlaces, ...staticPlaces]; // DB primero
+            }
             console.info(`Supabase: ${added} locales publicados cargados (intento ${attempt}, total: ${staticPlaces.length})`);
 
             // Re-poblar el dropdown de barrios y volver a renderizar la grilla
@@ -1502,6 +1556,21 @@ function getFilteredPlaces() {
         const q = searchQuery.toLowerCase();
         // [U-04] La búsqueda cubre también platos, cartas, mustOrder y descripción
         places = places.filter(p => buildSearchBlob(p).includes(q));
+    }
+    // ★ [v2.0.43] Red de seguridad de orden: aunque staticPlaces se reconstruya
+    //   por otro camino, los de Supabase (_fromDb) SIEMPRE quedan primero y,
+    //   dentro de cada grupo, los featured arriba. sort es estable en V8 →
+    //   return 0 conserva el orden de llegada (created_at DESC de DB/cache).
+    if (places.length > 1) {
+        places.sort((a, b) => {
+            const aDb = a._fromDb ? 0 : 1;
+            const bDb = b._fromDb ? 0 : 1;
+            if (aDb !== bDb) return aDb - bDb;        // 1) locales de DB primero
+            const aF = a.featured ? 0 : 1;
+            const bF = b.featured ? 0 : 1;
+            if (aF !== bF) return aF - bF;            // 2) featured dentro de cada grupo
+            return 0;                                  // estable: conserva el orden del array
+        });
     }
     _filteredCache.key = key;
     _filteredCache.result = places;
