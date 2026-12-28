@@ -4372,6 +4372,23 @@ function _createRouletteFab() {
     var btn = document.createElement('button');
     btn.id = 'rouletteFab';
     btn.className = 'roulette-fab';
+    /* [FIX deep-link/ruleta] Si al crear el botón la ficha del local o el
+       menú móvil ya están abiertos, nacer YA oculto. Ocurre con el deep-link
+       ?place=<id> del botón "Ver en mapa" de mi-sabormap: el listener
+       principal de DOMContentLoaded abre la ficha (openModal → openDrawerUI)
+       ANTES de que ESTE listener cree el FAB, así que el "if (_rFab)" de
+       openDrawerUI no encontró nada que ocultar y el botón quedaba flotando
+       sobre la carta (z-index 9000 > 101). Al cerrar la ficha,
+       closeDrawerUI() quita nv-fab-hidden y el botón reaparece. Mismo
+       patrón que el FAB de Novedades (FIX UI notif-reg, createNovedadesUI). */
+    try {
+        var _dr = document.getElementById('modalDrawer');
+        var _mm = document.getElementById('mobileMenu');
+        if ((_dr && _dr.classList.contains('open')) ||
+            (_mm && _mm.classList.contains('open'))) {
+            btn.classList.add('nv-fab-hidden');
+        }
+    } catch (e) { /* solo cosmético */ }
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Abrir ruleta de locales');
     btn.title = '¿Dónde comemos hoy?';
