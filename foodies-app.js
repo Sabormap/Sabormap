@@ -490,7 +490,12 @@ async function loadFoodieFavorites() {
         .order('created_at', { ascending: false });
     if (error) {
         console.warn('[foodies-app] loadFoodieFavorites:', error);
-        return [];
+        /* [Mejoras panel F-02] null = error de red/RLS; [] = "sin datos".
+           El panel (mi-sabormap.html) distingue ambos casos y pinta una
+           tarjeta de error con Reintentar en vez de un vacío engañoso.
+           La home NO carga este archivo (tiene su propia copia en app.js),
+           así que este cambio solo afecta al panel del comensal. */
+        return null;
     }
     return data || [];
 }
@@ -520,15 +525,18 @@ async function loadFoodieReviews() {
         .order('created_at', { ascending: false });
     if (error) {
         console.warn('[foodies-app] loadFoodieReviews:', error);
-        return [];
+        return null; // [Mejoras panel F-02] null = error de red; [] = "sin datos"
     }
     return data || [];
 }
 window.loadFoodieReviews = loadFoodieReviews;
 
-async function deleteReview(reviewId) {
+/* [Mejoras panel F-10] Variante SIN confirm(): el panel confirma antes con
+   su diálogo accesible (panelDialog, tema propio + focus trap) y luego llama
+   a esta. deleteReview() se conserva como envoltorio con confirm() nativo
+   por compatibilidad con cualquier otro llamador. */
+async function deleteReviewSilent(reviewId) {
     if (!sbFoodies || !currentFoodie) return false;
-    if (!confirm('¿Seguro que quieres borrar esta reseña? No se puede deshacer.')) return false;
     const { error } = await sbFoodies
         .from('reviews')
         .delete()
@@ -537,6 +545,12 @@ async function deleteReview(reviewId) {
     if (error) { showToast('No se pudo borrar: ' + error.message, true); return false; }
     showToast('Reseña borrada');
     return true;
+}
+window.deleteReviewSilent = deleteReviewSilent;
+
+async function deleteReview(reviewId) {
+    if (!confirm('¿Seguro que quieres borrar esta reseña? No se puede deshacer.')) return false;
+    return deleteReviewSilent(reviewId);
 }
 window.deleteReview = deleteReview;
 
@@ -624,9 +638,10 @@ async function renameCollection(id, name) {
 }
 window.renameCollection = renameCollection;
 
-async function deleteCollection(id) {
+/* [Mejoras panel F-10] Misma variante silenciosa que deleteReviewSilent:
+   la confirmación accesible la hace el llamador (panelDialog del panel). */
+async function deleteCollectionSilent(id) {
     if (!sbFoodies || !currentFoodie) return false;
-    if (!confirm('¿Borrar esta lista y todos sus lugares? No se puede deshacer.')) return false;
     const { error } = await sbFoodies
         .from('collections')
         .delete()
@@ -634,6 +649,12 @@ async function deleteCollection(id) {
     if (error) { showToast('No se pudo borrar la lista', true); return false; }
     showToast('Lista borrada');
     return true;
+}
+window.deleteCollectionSilent = deleteCollectionSilent;
+
+async function deleteCollection(id) {
+    if (!confirm('¿Borrar esta lista y todos sus lugares? No se puede deshacer.')) return false;
+    return deleteCollectionSilent(id);
 }
 window.deleteCollection = deleteCollection;
 
